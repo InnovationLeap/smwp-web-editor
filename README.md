@@ -126,6 +126,8 @@ python tools/build_manifest.py
 
 该脚本解析 `source/*.gml` 与 `source/names.md`、读取 `assets/sprites/*/sprite.txt` 与背景图尺寸，输出 `js/manifest.js`（当前：404 个方块编号、27 个精灵库、33 个背景 id / 45 张图、78 个名称）。换素材或改方块面板后必须重跑。
 
+> 注意：`index.html` 里对 `js/manifest.js` 带 `?v=` 查询串。只要 manifest 内容变了（例如新增背景表），必须同时把 `index.html` 里 css/js/manifest 三处 `?v=` 一起改成新值，否则浏览器会继续使用缓存的旧清单，表现为「素材/背景突然不显示」。
+
 > 本仓库的素材是 GM82 工程的打包副本；GM82 侧改动素材后，需要把对应文件重新复制过来并重跑脚本。
 
 ## 格式实现对照
