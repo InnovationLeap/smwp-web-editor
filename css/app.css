@@ -402,7 +402,7 @@ aside {
 
 @media (max-width: 860px) {
   .group.mobile-only { display: flex; }
-  #btn-new, #btn-save-plain, #btn-json,
+  #btn-new, #btn-save-plain, #btn-json, #btn-panorama,
   #btn-undo, #btn-redo, #btn-fit,
   #zoom-label, .chk { display: none; }
   .group.edit-actions { display: none; }

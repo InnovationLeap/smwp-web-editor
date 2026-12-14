@@ -47,6 +47,7 @@ const state = {
   showGrid: true,
   showIcons: true,
   pixelCanvas: true,
+  exportMode: false,
   undo: [],
   redo: [],
   stroke: null,
@@ -58,7 +59,7 @@ const state = {
 };
 
 const canvas = $('#canvas');
-const ctx = canvas.getContext('2d');
+let ctx = canvas.getContext('2d');
 const stage = $('#stage');
 const toastEl = $('#toast');
 const imgCache = new Map();
@@ -416,6 +417,129 @@ function exportJson() {
 }
 
 /* ------------------------------------------------------------------ */
+/* 全景图导出                                                           */
+/* ------------------------------------------------------------------ */
+
+const PANORAMA_MAX_SIDE = 16384;
+const PANORAMA_MAX_AREA = 32_000_000;
+
+function waitForImage(img) {
+  if (!img) return Promise.resolve();
+  if (img.ok || img.failed) return Promise.resolve();
+  return new Promise((resolve) => {
+    img.addEventListener('load', resolve, { once: true });
+    img.addEventListener('error', resolve, { once: true });
+  });
+}
+
+function panoramaScale(lv) {
+  let s = 1;
+  if (lv.width > PANORAMA_MAX_SIDE || lv.height > PANORAMA_MAX_SIDE) {
+    s = Math.min(s, PANORAMA_MAX_SIDE / lv.width, PANORAMA_MAX_SIDE / lv.height);
+  }
+  const area = lv.width * lv.height * s * s;
+  if (area > PANORAMA_MAX_AREA) s *= Math.sqrt(PANORAMA_MAX_AREA / area);
+  return Math.max(0.01, Math.min(1, s));
+}
+
+function downloadBlob(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 6000);
+}
+
+/** 渲染整关到离屏 canvas，返回 {canvas, scale, w, h}；失败时抛出 */
+async function buildPanorama() {
+  const lv = state.level;
+  if (!lv) throw new Error('no level');
+  const scale = panoramaScale(lv);
+  const w = Math.max(1, Math.round(lv.width * scale));
+  const h = Math.max(1, Math.round(lv.height * scale));
+
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const prevCtx = ctx;
+  const prevView = state.view;
+  const prevHover = state.hover;
+  const prevSelected = state.selected;
+  const prevExport = state.exportMode;
+  try {
+    // 先把本关会用到的图全部等出来，避免没进入过视口的精灵/背景缺失
+    const images = new Set();
+    images.add(getImage('s_blocks_sheet', 0));
+    const rows = (MANIFEST.bgTable || {})[String(lv.header.background)] || (MANIFEST.bgTable || {})['1'] || [];
+    for (const row of rows) images.add(getBackgroundImage(row.spr));
+    for (const item of lv.items) {
+      const code = sceneryDisplayCode(item);
+      if (item.cat === 1 && code === 42) {
+        images.add(getImage('s_blocks_sheet', 0));
+      } else {
+        const icon = iconFor(item.cat, code);
+        if (icon) images.add(getImage(icon.bank, icon.frame));
+      }
+    }
+    await Promise.all([...images].filter(Boolean).map(waitForImage));
+
+    ctx = out.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    state.view = { x: 0, y: 0, scale };
+    state.hover = { cx: -1, cy: -1 };
+    state.selected = null;
+    state.exportMode = true;
+
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.fillStyle = canvasColors().floor;
+    ctx.fillRect(0, 0, lv.width, lv.height);
+    drawBackground(lv, 0, 0, lv.width, lv.height);
+    drawTerrain(lv, 0, 0, lv.width, lv.height);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, lv.width, lv.height);
+    ctx.clip();
+    drawItems(lv, 0, 0, lv.width, lv.height);
+    ctx.restore();
+    return { canvas: out, scale, w, h };
+  } finally {
+    ctx = prevCtx;
+    state.view = prevView;
+    state.hover = prevHover;
+    state.selected = prevSelected;
+    state.exportMode = prevExport;
+    requestRender();
+  }
+}
+
+async function exportPanorama(trigger) {
+  if (!state.level) { toast(t('toast.noLevel'), true); return; }
+  if (trigger) trigger.disabled = true;
+  toast(t('toast.panoramaRendering'));
+  try {
+    const { canvas: out, scale, w, h } = await buildPanorama();
+    const blob = await new Promise((resolve, reject) => {
+      out.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png');
+    });
+    const name = `${baseName()}-panorama.png`;
+    downloadBlob(name, blob);
+    if (scale < 0.999) {
+      toast(`${t('toast.panorama', { name, w, h })} · ${t('toast.panoramaScaled', { percent: Math.round(scale * 100) })}`);
+    } else {
+      toast(t('toast.panorama', { name, w, h }));
+    }
+  } catch (err) {
+    console.error(err);
+    toast(t('toast.panoramaFailed', { msg: err.message }), true);
+  } finally {
+    if (trigger) trigger.disabled = false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 调色板                                                               */
 /* ------------------------------------------------------------------ */
 
@@ -695,6 +819,17 @@ function buildLevelPane() {
     fluid.appendChild(row);
   }
   pane.appendChild(fluid);
+
+  const exportSec = document.createElement('div');
+  exportSec.className = 'section';
+  exportSec.innerHTML = `<h3>${t('level.export')}</h3>`;
+  const panoBtn = document.createElement('button');
+  panoBtn.textContent = t('level.panorama');
+  panoBtn.title = t('level.panoramaHint');
+  panoBtn.style.width = '100%';
+  panoBtn.onclick = () => exportPanorama(panoBtn);
+  exportSec.appendChild(panoBtn);
+  pane.appendChild(exportSec);
 }
 
 function updateLevelInfo() {
@@ -1157,7 +1292,7 @@ function drawItems(lv, vx, vy, viewW, viewH) {
       drawPlaceholder(item, ex, ey, 1);
     }
     // 缩得很小时物件图标只剩几个像素，补一个分类色小方块保证可见（奖励/景物尤其明显）
-    if (scale < 0.35 && (item.cat === 1 || item.cat === 3)) {
+    if (scale < 0.35 && !state.exportMode && (item.cat === 1 || item.cat === 3)) {
       const size = Math.max(7 / scale, 6);
       ctx.fillStyle = categoryColor(item.cat);
       ctx.globalAlpha = 0.95;
@@ -1537,6 +1672,7 @@ $('#btn-new').onclick = newLevel;
 $('#btn-save').onclick = () => saveLevel(true);
 $('#btn-save-plain').onclick = () => saveLevel(false);
 $('#btn-json').onclick = exportJson;
+$('#btn-panorama').onclick = () => exportPanorama($('#btn-panorama'));
 $('#btn-undo').onclick = undo;
 $('#btn-redo').onclick = redo;
 $('#btn-fit').onclick = fitView;
@@ -1703,6 +1839,8 @@ globalThis.SMWP_EDITOR = {
   undo,
   redo,
   saveLevel,
+  exportPanorama,
+  buildPanorama,
   fitView,
   renderPalette,
   selectItem,
