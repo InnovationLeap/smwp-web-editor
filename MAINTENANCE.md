@@ -33,7 +33,7 @@
 - **统计口径**：以「用户可感知、可独立验收的一项编辑能力/设置/流程」为原子功能点；同一能力的多个入口合并，纯外观/布局差异不计；平台遗留/非编辑器能力单列不计入总数。
 - **与 GM8 的差异处理**：当 GM8 源码自身存在明显缺陷/怪癖（例如选区粘贴未复制 `test2`、强滚粘贴未入链、Delete 模式不删生成器等），验收标准写「按 GM8 行为对齐，或修复该缺口并在提交说明中注明」——不要静默照搬 bug。
 - **行号说明**：条目中的 `file:line` 是盘点快照的行号；Web 后续改动后请按函数名/关键词检索定位。
-- **验证基线（快照时）**：`node --test test/roundtrip.test.mjs` → 10 pass / 0 fail；`node tools/smwl.mjs roundtrip .` → ok=3 mismatch=0 skipped=0（SMWP 1715）；`node tools/smwl.mjs check test/fixtures` → exit 0（PowerShell 不展开 `*.smwl`，直接传目录）。
+- **验证基线（快照时）**：`node --test test/roundtrip.test.mjs` → 10 pass / 0 fail（21:10 复核 11 pass：外部会话新增全景图素材测试）/ 0 fail；`node tools/smwl.mjs roundtrip .` → ok=3 mismatch=0 skipped=0（SMWP 1715）；`node tools/smwl.mjs check test/fixtures` → exit 0（PowerShell 不展开 `*.smwl`，直接传目录）。
 - **未实机验证**：GM8 未实际运行，行为以源码静态分析为准（源码内部矛盾/疑点已在相关条目标注）；Web 未在真实浏览器/触屏上逐项实测（以代码审计 + 单测为主）。部分敌人/食人花/石盾的「所见即所得」半格取整与鼠标落点像素级对齐未验证；若发现偏差，请新增条目（可归 EDIT-04 或 SET-06）。
 - **外部参考**：WSW「MW 全图生成」<https://zh.wsw233.com/tools/mw_gen_map>（在线把 .mfl/.smwl 渲染成全图，支持 1.7.x/MW 4.4、绘制实心/强制滚屏选项、负坐标、最大 30 万格）。它是全图渲染参考，**不是 GM8 编辑器功能**；另一会话已在 21:08–21:10 参考它重写 Web 端全景图渲染（详见第 8 节），属 Web 独有增强，不算关闭 GM8 缺口。
 
