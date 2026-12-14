@@ -18,6 +18,12 @@ import { t, setLang, getLang, initLang, applyStatic } from './i18n.js';
 import { addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory } from './history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark, itemEditorCell } from './rules.js';
 import { saveCustomMusicPack, loadCustomMusicPack, clearCustomMusicPack, orderCustomMusicFiles, isAudioFileName } from './music.js';
+import { AUTOPAIR_GROUPS, autopairCheckFor, autopairChoiceValid, autopairPlan } from './autopair.js';
+import { EXTRA_LIGHT_BITS, lightBitForItem, normalizeLightString, toggleLightBitInString, countLitBits } from './lighting.js';
+import {
+  KEY_ACTIONS, makeDefaultBindings, eventToBinding, bindingLabel, findBindingConflict,
+  reservedReason, normalizeBindings, listBindingConflicts,
+} from './keyconfig.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const MANIFEST = window.SMWP_MANIFEST || { banks: {}, blockCells: {}, blockPages: [], names: {} };
@@ -69,12 +75,34 @@ const state = {
   deleteMode: false,
   toolReadyAt: 0,
   toolVariant: {},
+  lastBlockId: 1,
   scrollKeys: new Set(),
   waterKeys: new Set(),
   waterSession: null,
   waterCommitTimer: 0,
   cpIndex: -1,
   middleClick: null,
+  eHeld: false,
+  itemDrag: null,
+  selection: {
+    active: false,
+    category: 'all',
+    mode: 'any',
+    rect: null,
+    lastRect: null,
+    items: [],
+    blocks: [],
+    copying: false,
+    copyDrag: null,
+    moveDrag: null,
+    rectDrag: false,
+  },
+  clipboard: null,
+  autopairEnabled: true,
+  autopairChoice: 0,
+  keyBindings: {},
+  keyCapture: null,
+  keyStatus: null,
   modalOpen: false,
   pixelCanvas: true,
   showCode: false,
@@ -98,6 +126,8 @@ const state = {
   accurate: null,
   pipeWizard: null,
   regionDrag: null,
+  flameWizard: null,
+  scenePreview: null,
   fluidPlace: { type: 0, target: 0, velocity: 1 },
   bgmAudio: null,
   bgmUrl: '',
@@ -180,6 +210,8 @@ const COLOR_ASSIST_KEY = 'smwp.colorAssist';
 const AUTOSOLID_KEY = 'smwp.autosolid';
 const SHOW_WATER_KEY = 'smwp.showWater';
 const OBJECT_OFFSET_KEY = 'smwp.objectOffset';
+const AUTOPAIR_KEY = 'smwp.autopair';
+const KEYBINDINGS_KEY = 'smwp.keybindings';
 
 function initRenderPrefs() {
   try {
@@ -195,6 +227,8 @@ function initRenderPrefs() {
     state.autosolid = localStorage.getItem(AUTOSOLID_KEY) === '1';
     state.showWater = localStorage.getItem(SHOW_WATER_KEY) !== '0';
     state.objOffset = localStorage.getItem(OBJECT_OFFSET_KEY) !== '0';
+    state.autopairEnabled = localStorage.getItem(AUTOPAIR_KEY) !== '0';
+    loadKeyBindings();
     const hl = localStorage.getItem(HISTORY_LIMIT_KEY);
     if (hl != null && Number.isFinite(Number(hl))) state.historyLimit = Math.max(0, Math.min(50, Math.trunc(Number(hl))));
   } catch { /* ignore */ }
@@ -289,6 +323,16 @@ function setShowWater(on) {
 
 function markToolSelected() {
   state.toolReadyAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 260;
+  state.flameWizard = null;
+  if (state.selection.active) exitSelectionMode(false);
+  if (state.tool && state.tool.kind === 'block') state.lastBlockId = state.tool.id;
+  if (state.tool && state.tool.kind === 'object' && state.tool.cat === 1 && state.tool.code === 42) {
+    if (!state.toolVariant['1-42'] || !isValidImitatorBlock(state.toolVariant['1-42'].block)) {
+      state.toolVariant['1-42'] = { ...(state.toolVariant['1-42'] || {}), block: currentImitatorBlock() };
+    }
+  }
+  updateImitatorUI();
+  syncAutopairUI();
 }
 
 const VARIANT_SPECS = {
@@ -332,13 +376,31 @@ function setVariantValue(cat, code, spec, value) {
   state.toolVariant[key][spec.key] = value;
 }
 
+function toolDefaultExtra(cat, code) {
+  if (cat === 1 && code === 42) return writeExtra(1, 42, { block: currentImitatorBlock() }, '');
+  if (cat === 0 && code === 35) return '096';
+  if (cat === 0 && code === 20) return '096000001';
+  if (cat === 0 && code === 39) return writeExtra(0, 39, { radius: 64, startAngle: 0, count: 12, rotation: 0 }, '');
+  if (cat === 0 && code === 49) return '30';
+  if (cat === 2 && code === 23) return '1000';
+  if (cat === 2 && code === 25) return '000000';
+  return '';
+}
+
 function buildToolExtra(cat, code) {
+  let raw = toolDefaultExtra(cat, code);
   const specs = variantSpecsFor(cat, code);
-  if (!specs.length) return '';
   const store = state.toolVariant[cat + '-' + code];
-  if (!store) return '';
+  if (!store) return raw;
   const fields = extraFields(cat, code);
-  let raw = '';
+  // 先合并非滚轮变体字段（如 Q 弹窗给 23 设的 speed、35 的 jumph），再按滚轮变体覆盖
+  for (const key of Object.keys(store)) {
+    if (specs.some((s) => s.key === key)) continue;
+    if (!fields.some((f) => f.key === key)) continue;
+    const vals = { ...readExtra(cat, code, raw) };
+    vals[key] = store[key];
+    raw = writeExtra(cat, code, vals, raw);
+  }
   for (const spec of specs) {
     if (store[spec.key] === undefined) continue;
     const val = store[spec.key];
@@ -556,8 +618,525 @@ function jumpCheckpoint(step) {
   return true;
 }
 
+function openJumpHeightDialog() {
+  const lv = state.level;
+  if (!lv) { toast(t('toast.noLevel'), true); return; }
+  const selected = state.selected && state.selected.cat === 0 && state.selected.code === 35 ? state.selected : null;
+  const toolActive = state.tool && state.tool.kind === 'object' && state.tool.cat === 0 && state.tool.code === 35;
+  if (!selected && !toolActive) { toast(t('jump.selectFirst'), true); return; }
+  const cur = selected
+    ? (Number((selected.extra || '').slice(0, 3)) || 96)
+    : (state.toolVariant['0-35'] && state.toolVariant['0-35'].jumph !== undefined ? state.toolVariant['0-35'].jumph : 96);
+  const body = document.createElement('div');
+  const hint = document.createElement('p');
+  hint.className = 'readout';
+  hint.textContent = t('jump.dialogHint');
+  body.appendChild(hint);
+  const row = document.createElement('div');
+  row.className = 'field';
+  const label = document.createElement('label');
+  label.textContent = t('jump.height');
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.id = 'jump-height-input';
+  input.min = '1';
+  input.max = '999';
+  input.step = '1';
+  input.value = String(cur);
+  row.appendChild(label);
+  row.appendChild(input);
+  body.appendChild(row);
+  const warning = document.createElement('div');
+  warning.className = 'warn-text';
+  warning.hidden = true;
+  body.appendChild(warning);
+  const actions = [
+    { label: t('ui.cancel') },
+    {
+      label: t('ui.ok'),
+      kind: 'primary',
+      onClick: () => {
+        const v = Number(input.value);
+        if (!Number.isInteger(v) || v < 1 || v > 999) { warning.textContent = t('toast.jumpHeightRange'); warning.hidden = false; return false; }
+        if (selected) {
+          const oldExtra = selected.extra || '';
+          const nextExtra = writeExtra(0, 35, { jumph: v }, oldExtra);
+          if (nextExtra !== oldExtra) {
+            selected.extra = nextExtra;
+            selected.dirty = true;
+            pushCommand(t('cmd.field', { label: t('jump.height') }),
+              () => { selected.extra = oldExtra; selected.dirty = true; afterMutation(); buildItemPane(); },
+              () => { selected.extra = nextExtra; selected.dirty = true; afterMutation(); buildItemPane(); });
+            afterMutation();
+            buildItemPane();
+          }
+        } else {
+          state.toolVariant['0-35'] = { ...(state.toolVariant['0-35'] || {}), jumph: v };
+          toast(t('jump.setTool', { v }));
+        }
+        return true;
+      },
+    },
+  ];
+  openModal({ title: t('jump.title'), body, actions });
+}
+
+function openAutoscrollDialog() {
+  const lv = state.level;
+  if (!lv) { toast(t('toast.noLevel'), true); return; }
+  const selected = state.selected && state.selected.cat === 2 && state.selected.code === 23 ? state.selected : null;
+  const toolActive = state.tool && state.tool.kind === 'object' && state.tool.cat === 2 && state.tool.code === 23;
+  if (!selected && !toolActive) { toast(t('scroll.selectFirst'), true); return; }
+  const curVals = selected ? readExtra(2, 23, selected.extra) : { speed: (state.toolVariant['2-23'] && state.toolVariant['2-23'].speed !== undefined) ? state.toolVariant['2-23'].speed : 100, halfOpen: (state.toolVariant['2-23'] && state.toolVariant['2-23'].halfOpen) || 0 };
+  const body = document.createElement('div');
+  const hint = document.createElement('p');
+  hint.className = 'readout';
+  hint.textContent = t('scroll.dialogHint');
+  body.appendChild(hint);
+  const speedRow = document.createElement('div');
+  speedRow.className = 'field';
+  const speedLabel = document.createElement('label');
+  speedLabel.textContent = t('scroll.speed');
+  const speedInput = document.createElement('input');
+  speedInput.type = 'number';
+  speedInput.id = 'scroll-speed-input';
+  speedInput.min = '0';
+  speedInput.max = '6000';
+  speedInput.step = '1';
+  speedInput.value = String(curVals.speed);
+  speedRow.appendChild(speedLabel);
+  speedRow.appendChild(speedInput);
+  body.appendChild(speedRow);
+  const halfRow = document.createElement('div');
+  halfRow.className = 'field';
+  const halfLabel = document.createElement('label');
+  halfLabel.textContent = t('xf.halfOpen');
+  const halfSelect = document.createElement('select');
+  halfSelect.id = 'scroll-halfopen-select';
+  for (const v of [0, 1]) {
+    const opt = document.createElement('option');
+    opt.value = String(v);
+    opt.textContent = t(v ? 'xf.halfOpen1' : 'xf.halfOpen0');
+    halfSelect.appendChild(opt);
+  }
+  halfSelect.value = String(curVals.halfOpen ? 1 : 0);
+  halfRow.appendChild(halfLabel);
+  halfRow.appendChild(halfSelect);
+  body.appendChild(halfRow);
+  const warning = document.createElement('div');
+  warning.className = 'warn-text';
+  warning.hidden = true;
+  body.appendChild(warning);
+  const actions = [
+    { label: t('ui.cancel') },
+    {
+      label: t('ui.ok'),
+      kind: 'primary',
+      onClick: () => {
+        const speed = Number(speedInput.value);
+        const halfOpen = Number(halfSelect.value);
+        if (!Number.isInteger(speed) || speed < 0 || speed > 6000) { warning.textContent = t('toast.scrollSpeedRange'); warning.hidden = false; return false; }
+        if (halfOpen !== 0 && halfOpen !== 1) { warning.textContent = t('toast.halfOpenRange'); warning.hidden = false; return false; }
+        if (selected) {
+          const oldExtra = selected.extra || '';
+          const nextExtra = writeExtra(2, 23, { speed, halfOpen }, oldExtra);
+          if (nextExtra !== oldExtra) {
+            selected.extra = nextExtra;
+            selected.dirty = true;
+            pushCommand(t('cmd.field', { label: t('scroll.item') }),
+              () => { selected.extra = oldExtra; selected.dirty = true; afterMutation(); buildItemPane(); },
+              () => { selected.extra = nextExtra; selected.dirty = true; afterMutation(); buildItemPane(); });
+            afterMutation();
+            buildItemPane();
+          }
+        } else {
+          state.toolVariant['2-23'] = { ...(state.toolVariant['2-23'] || {}), speed, halfOpen };
+          toast(t('scroll.setTool', { speed, halfOpen }));
+        }
+        return true;
+      },
+    },
+  ];
+  openModal({ title: t('scroll.title'), body, actions });
+}
+
+function autoLinkedValue(lv, item) {
+  if (!lv || !item) return 0;
+  const c = itemEditorCell(item);
+  if (!c) return 0;
+  const [cx, cy] = c;
+  const left = lv.items.filter((it) => {
+    const p = itemEditorCell(it);
+    return p && p[0] === cx - 1 && p[1] === cy;
+  });
+  if (left.some((it) => it.cat === 2 && it.code === 34)) return 1;
+  if (left.some((it) => it.cat === 0 && it.code === 24)) return 2;
+  return 0;
+}
+
+function openSceneControlDialog(item) {
+  const lv = state.level;
+  if (!lv || !item || item.cat !== 2 || item.code !== 33) { toast(t('scene.selectFirst'), true); return; }
+  const values = readExtra(2, 33, item.extra);
+  const body = document.createElement('div');
+  const hint = document.createElement('p');
+  hint.className = 'readout';
+  hint.textContent = t('scene.dialogHint');
+  body.appendChild(hint);
+  const addCheck = (id, labelKey, checked) => {
+    const row = document.createElement('label');
+    row.className = 'chk';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = id;
+    box.checked = !!checked;
+    row.appendChild(box);
+    row.appendChild(document.createTextNode(t(labelKey)));
+    body.appendChild(row);
+    return box;
+  };
+  const addSelect = (id, labelKey, options) => {
+    const row = document.createElement('div');
+    row.className = 'field';
+    const label = document.createElement('label');
+    label.textContent = t(labelKey);
+    const select = document.createElement('select');
+    select.id = id;
+    for (const opt of options) {
+      const o = document.createElement('option');
+      o.value = String(opt.value);
+      o.textContent = opt.label;
+      select.appendChild(o);
+    }
+    row.appendChild(label);
+    row.appendChild(select);
+    body.appendChild(row);
+    return select;
+  };
+  const bgmCheck = addCheck('scene-bgm-change', 'scene.bgmChange', values.bgmChange);
+  const bgmOptions = [];
+  for (const tab of (MANIFEST.bgmTabs || [])) {
+    for (const e of ((MANIFEST.bgmPages || {})[String(tab.page)] || [])) bgmOptions.push({ value: e.id, label: tab.label + ' · ' + e.title + '  #' + e.id });
+  }
+  if (values.bgmId && !bgmOptions.some((o) => o.value === values.bgmId)) bgmOptions.unshift({ value: values.bgmId, label: '#' + values.bgmId });
+  const bgmSelect = addSelect('scene-bgm-id', 'scene.bgmId', bgmOptions);
+  bgmSelect.value = String(values.bgmId || 1);
+  const bgpCheck = addCheck('scene-bgp-change', 'scene.bgpChange', values.bgpChange);
+  const bgpOptions = [];
+  for (let id = 1; id <= 33; id++) {
+    if (MANIFEST.bgTable && MANIFEST.bgTable[String(id)]) bgpOptions.push({ value: id, label: bgDisplayName(id) + ' (#' + id + ')' });
+  }
+  if (values.bgpId > 0 && !bgpOptions.some((o) => o.value === values.bgpId)) bgpOptions.push({ value: values.bgpId, label: '#' + values.bgpId });
+  const bgpSelect = addSelect('scene-bgp-id', 'scene.bgpId', bgpOptions);
+  if (values.bgpId > 0) bgpSelect.value = String(values.bgpId);
+  const weatherCheck = addCheck('scene-weather-change', 'scene.weatherChange', values.weatherChange);
+  const weatherInputs = {};
+  for (const key of WEATHER) {
+    const range = WEATHER_RANGES[key];
+    const row = document.createElement('div');
+    row.className = 'field';
+    const label = document.createElement('label');
+    label.textContent = settingLabel(key);
+    const wrap = document.createElement('div');
+    wrap.className = 'slider-field';
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = String(range.min);
+    input.max = String(range.max);
+    input.step = '1';
+    input.value = String(values[key] ?? 0);
+    const num = document.createElement('span');
+    num.className = 'range-value';
+    num.textContent = input.value;
+    input.oninput = () => { num.textContent = input.value; };
+    weatherInputs[key] = input;
+    wrap.appendChild(input);
+    wrap.appendChild(num);
+    row.appendChild(label);
+    row.appendChild(wrap);
+    body.appendChild(row);
+  }
+  const waterRow = document.createElement('div');
+  waterRow.className = 'field';
+  const waterLabel = document.createElement('label');
+  waterLabel.textContent = t('scene.waterHeight');
+  const waterInput = document.createElement('input');
+  waterInput.type = 'number';
+  waterInput.id = 'scene-water-height';
+  waterInput.min = '-64';
+  waterInput.max = '61999';
+  waterInput.value = String(values.waterHeight);
+  waterRow.appendChild(waterLabel);
+  waterRow.appendChild(waterInput);
+  body.appendChild(waterRow);
+  const linkedSelect = addSelect('scene-linked', 'scene.linked', [
+    { value: 0, label: t('xf.linked0') }, { value: 1, label: t('xf.linked1') }, { value: 2, label: t('xf.linked2') },
+  ]);
+  linkedSelect.value = String(values.linked || 0);
+  const autoBtn = document.createElement('button');
+  autoBtn.type = 'button';
+  autoBtn.id = 'scene-auto-link';
+  autoBtn.textContent = t('scene.autoLinked');
+  autoBtn.onclick = () => { linkedSelect.value = String(autoLinkedValue(lv, item)); };
+  body.appendChild(autoBtn);
+  const warning = document.createElement('div');
+  warning.className = 'warn-text';
+  warning.hidden = true;
+  body.appendChild(warning);
+  const actions = [
+    { label: t('ui.cancel') },
+    {
+      label: t('ui.ok'),
+      kind: 'primary',
+      onClick: () => {
+        const vals = {
+          bgmChange: bgmCheck.checked ? 1 : 0, bgmId: Math.trunc(Number(bgmSelect.value)),
+          bgpChange: bgpCheck.checked ? 1 : 0, bgpId: Math.trunc(Number(bgpSelect.value)),
+          linked: Math.trunc(Number(linkedSelect.value)),
+          waterHeight: Number(waterInput.value),
+          weatherChange: weatherCheck.checked ? 1 : 0,
+        };
+        if (waterInput.value.trim() === '' || !Number.isFinite(vals.waterHeight)) { warning.textContent = t('toast.waterHeightRange'); warning.hidden = false; return false; }
+        for (const key of WEATHER) vals[key] = Math.trunc(Number(weatherInputs[key].value));
+        for (const f of extraFields(2, 33)) {
+          const err = paramValueError(item, f, vals);
+          if (err) { warning.textContent = t(err); warning.hidden = false; return false; }
+        }
+        const oldExtra = item.extra || '';
+        const nextExtra = writeExtra(2, 33, vals, oldExtra);
+        if (nextExtra !== oldExtra) {
+          item.extra = nextExtra;
+          item.dirty = true;
+          pushCommand(t('scene.editCmd'),
+            () => { item.extra = oldExtra; item.dirty = true; afterMutation(); buildItemPane(); },
+            () => { item.extra = nextExtra; item.dirty = true; afterMutation(); buildItemPane(); });
+          afterMutation();
+          buildItemPane();
+        }
+        return true;
+      },
+    },
+  ];
+  openModal({ title: t('scene.title'), body, actions, wide: true });
+}
+
+function clearScenePreview() {
+  const sp = state.scenePreview;
+  if (!sp) return;
+  state.scenePreview = null;
+  const lv = state.level;
+  if (!lv) return;
+  if (sp.oldHeader) {
+    lv.header.background = sp.oldHeader.background;
+    lv.header.bgm = sp.oldHeader.bgm;
+    lv.header.waterLevel = sp.oldHeader.waterLevel;
+  }
+  if (sp.oldSettings && sp.oldSettings.length) {
+    const curDirty = lv.dirty;
+    for (const snap of sp.oldSettings) lv.restoreSetting(snap);
+    lv.dirty = curDirty;
+  }
+}
+
+function toggleScenePreview(item) {
+  const lv = state.level;
+  if (!lv || !item) return;
+  if (state.scenePreview) {
+    const same = state.scenePreview.item === item;
+    clearScenePreview();
+    syncLevelPane();
+    buildItemPane();
+    requestRender();
+    toast(t('scene.previewOff'));
+    if (same) return;
+  }
+  const vals = readExtra(2, 33, item.extra);
+  const oldHeader = { background: lv.header.background, bgm: lv.header.bgm, waterLevel: lv.header.waterLevel };
+  const wasDirty = lv.dirty;
+  const oldSettings = [];
+  if (vals.bgpChange) lv.header.background = vals.bgpId;
+  if (vals.bgmChange) lv.header.bgm = vals.bgmId;
+  if (vals.waterHeight > -64) lv.header.waterLevel = Math.max(0, Math.min(999999, vals.waterHeight));
+  if (vals.weatherChange) {
+    for (const key of WEATHER) {
+      oldSettings.push(lv.captureSetting(key));
+      lv.setSetting(key, vals[key]);
+    }
+    lv.dirty = wasDirty;
+  }
+  state.scenePreview = { item, oldHeader, oldSettings };
+  syncLevelPane();
+  buildItemPane();
+  requestRender();
+  toast(t('scene.previewOn'));
+}
+
+function flameDirFromPoint(cellX, cellY, point) {
+  if (!point) return 3;
+  const dx = point.x - (cellX + 16);
+  const dy = point.y - (cellY + 16);
+  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 3 : 2;
+  return dy <= 0 ? 0 : 1;
+}
+
+function cancelFlameWizard(showToast = true) {
+  if (!state.flameWizard) return;
+  state.flameWizard = null;
+  if (showToast) toast(t('flame.cancelled'));
+  requestRender();
+}
+
+function handleFlameLeftClick(cx, cy) {
+  const lv = state.level;
+  if (!lv) return;
+  if (!state.flameWizard) {
+    const conflict = placementConflict(lv.items, 0, 49, cx, cy);
+    if (conflict) { toast(t(conflict), true); return; }
+    state.flameWizard = { cx, cy, dir: 3 };
+    toast(t('flame.stepDir'));
+    requestRender();
+    return;
+  }
+  const w = state.flameWizard;
+  const dir = flameDirFromPoint(w.cx * CELL, w.cy * CELL, state.mouseWorld);
+  const cycle = (state.toolVariant['0-49'] && state.toolVariant['0-49'].cycle !== undefined) ? state.toolVariant['0-49'].cycle : 0;
+  state.flameWizard = null;
+  const extra = writeExtra(0, 49, { dir, cycle }, '');
+  const item = placeObject(0, 49, w.cx, w.cy, { extra });
+  if (item) toast(t('flame.placed', { dir: t('xf.fgunDir' + dir) }));
+  requestRender();
+}
+
+function drawFlamePillars(cx, cy, dir, alpha) {
+  const dx = dir === 2 ? -1 : dir === 3 ? 1 : 0;
+  const dy = dir === 0 ? -1 : dir === 1 ? 1 : 0;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(255,120,0,.42)';
+  ctx.strokeStyle = 'rgb(255,170,60)';
+  ctx.lineWidth = 1.5 / state.view.scale;
+  for (let i = 1; i <= 3; i++) {
+    const x = (cx + dx * i) * CELL;
+    const y = (cy + dy * i) * CELL;
+    ctx.fillRect(x, y, CELL, CELL);
+    ctx.strokeRect(x + 0.5, y + 0.5, CELL - 1, CELL - 1);
+  }
+  ctx.restore();
+}
+
+function drawFlameWizardPreview(lv) {
+  const tool = state.tool;
+  if (!tool || tool.kind !== 'object' || tool.cat !== 0 || tool.code !== 49) return;
+  const w = state.flameWizard;
+  const cxCell = w ? w.cx : state.hover.cx;
+  const cyCell = w ? w.cy : state.hover.cy;
+  if (cxCell < 0 || cyCell < 0) return;
+  const dir = flameDirFromPoint(cxCell * CELL, cyCell * CELL, state.mouseWorld);
+  if (w) {
+    drawObjectIcon({ cat: 0, code: 49, x: 0, y: 0, extra: dir + '0' }, cxCell * CELL, cyCell * CELL);
+    drawFlamePillars(cxCell, cyCell, dir, 0.9);
+  } else {
+    drawFlamePillars(cxCell, cyCell, dir, 0.45);
+  }
+}
+
+function isImitatorMode() {
+  const tool = state.tool;
+  return !!(tool && tool.kind === 'object' && tool.cat === 1 && tool.code === 42);
+}
+
+function isValidImitatorBlock(id) {
+  return Number.isInteger(id) && id >= 1 && id <= 425 && !(id >= 253 && id <= 273);
+}
+
+function nextImitatorBlock(cur, delta) {
+  let id = isValidImitatorBlock(cur) ? cur : 1;
+  const step = delta >= 0 ? 1 : -1;
+  let remaining = Math.abs(delta) || 1;
+  let guard = 0;
+  while (remaining > 0 && guard++ < 5000) {
+    id += step;
+    if (id > 425) id = 1;
+    if (id < 1) id = 425;
+    if (id >= 253 && id <= 273) continue;
+    remaining--;
+  }
+  return id;
+}
+
+function currentImitatorBlock() {
+  const v = state.toolVariant['1-42'];
+  if (v && isValidImitatorBlock(v.block)) return v.block;
+  if (isValidImitatorBlock(state.lastBlockId)) return state.lastBlockId;
+  return 1;
+}
+
+function updateImitatorUI() {
+  const on = isImitatorMode();
+  if (canvas) canvas.classList.toggle('imitator-mode', on);
+  const badge = $('#imitator-badge');
+  if (badge) badge.classList.toggle('hidden', !on);
+  const input = $('#imitator-block-input');
+  if (input && on && document.activeElement !== input) input.value = String(currentImitatorBlock());
+  const btn = $('#btn-imitator');
+  if (btn) btn.classList.toggle('active', on);
+}
+
+function setImitatorBlock(id) {
+  let nid = Math.trunc(Number(id) || 1);
+  if (nid < 1) nid = 1;
+  if (nid > 425) nid = 425;
+  if (nid >= 253 && nid <= 273) nid = 274;
+  state.toolVariant['1-42'] = { ...(state.toolVariant['1-42'] || {}), block: nid };
+  if (state.selected && state.selected.cat === 1 && state.selected.code === 42) {
+    const item = state.selected;
+    const old = item.extra || '';
+    const next = writeExtra(1, 42, { block: nid }, old);
+    if (next !== old) {
+      item.extra = next;
+      item.dirty = true;
+      pushCommand(t('cmd.field', { label: t('imitator.block') }),
+        () => { item.extra = old; item.dirty = true; afterMutation(); buildItemPane(); },
+        () => { item.extra = next; item.dirty = true; afterMutation(); buildItemPane(); });
+      afterMutation();
+      buildItemPane();
+    }
+  }
+  updateImitatorUI();
+  renderPalette();
+  requestRender();
+}
+
+function toggleImitatorMode() {
+  if (isImitatorMode()) {
+    const b = currentImitatorBlock();
+    state.tool = { kind: 'block', id: b };
+    state.lastBlockId = b;
+    state.page = pageOfBlock(b);
+    markToolSelected();
+    toast(t('imitator.off'));
+  } else {
+    const fromBlock = state.tool && state.tool.kind === 'block' ? state.tool.id : null;
+    if (fromBlock) state.lastBlockId = fromBlock;
+    const b = fromBlock || currentImitatorBlock();
+    state.tool = { kind: 'object', cat: 1, code: 42 };
+    state.toolVariant['1-42'] = { ...(state.toolVariant['1-42'] || {}), block: b };
+    markToolSelected();
+    toast(t('imitator.on', { id: b }));
+  }
+  renderPalette();
+  updateImitatorUI();
+  requestRender();
+}
+
 function adjustToolVariant(delta) {
   const tool = state.tool;
+  if (isImitatorMode()) {
+    const next = nextImitatorBlock(currentImitatorBlock(), delta);
+    setImitatorBlock(next);
+    toast(t('toast.variant', { label: t('imitator.block'), value: String(next) }));
+    return true;
+  }
   if (!tool || tool.kind !== 'object') return false;
   const cat = tool.cat;
   const code = tool.code;
@@ -577,6 +1156,10 @@ function adjustToolVariant(delta) {
 
 function performMiddleClickAction() {
   const tool = state.tool;
+  if (tool && (tool.kind === 'block' || (tool.kind === 'object' && tool.cat === 1 && tool.code === 42))) {
+    toggleImitatorMode();
+    return true;
+  }
   if (tool && tool.kind === 'object' && tool.cat === 2 && (tool.code === 28 || tool.code === 29)) {
     const next = tool.code === 28 ? 29 : 28;
     state.tool = { kind: 'object', cat: 2, code: next };
@@ -635,6 +1218,7 @@ function updateDeleteModeUI() {
 function setDeleteMode(on) {
   state.deleteMode = !!on;
   if (state.deleteMode) {
+    if (state.selection.active) exitSelectionMode(false);
     cancelPendingClick();
     cancelRegionDrag();
     if (state.pipeWizard) cancelPipeWizard(false);
@@ -806,6 +1390,7 @@ function pushCommand(label, undoFn, redoFn) {
 function undo() {
   const cmd = state.undo.pop();
   if (!cmd) { toast(t('toast.undoNothing')); return; }
+  if (state.scenePreview) { clearScenePreview(); syncLevelPane(); }
   cmd.undoFn();
   state.redo.push(cmd);
   updateUndoButtons();
@@ -816,6 +1401,7 @@ function undo() {
 function redo() {
   const cmd = state.redo.pop();
   if (!cmd) { toast(t('toast.redoNothing')); return; }
+  if (state.scenePreview) { clearScenePreview(); syncLevelPane(); }
   cmd.redoFn();
   state.undo.push(cmd);
   updateUndoButtons();
@@ -968,6 +1554,7 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     const { text, encoding, gzipped } = await decodeLevelFile(copy, name);
     const level = Level.parse(text, name);
     cancelPendingClick();
+    clearScenePreview();
     state.level = level;
     state.level.encoding = encoding;
     state.fileName = name;
@@ -991,6 +1578,11 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     state.pipeWizard = null;
     state.accurate = null;
     state.regionDrag = null;
+    state.flameWizard = null;
+    state.scenePreview = null;
+    state.itemDrag = null;
+    state.eHeld = false;
+    resetSelectionState();
     state.scrollKeys.clear();
     state.waterKeys.clear();
     clearTimeout(state.waterCommitTimer);
@@ -1010,6 +1602,7 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     updateUndoButtons();
     updateStatus();
     updateDeleteModeUI();
+    updateImitatorUI();
     toast(t('toast.opened', {
       name,
       fmt: t(gzipped ? 'fmt.gzip' : 'fmt.plain'),
@@ -1027,6 +1620,7 @@ function newLevel() {
   try {
     cancelPendingClick();
     const level = Level.parse(blankLevelText(), 'New Level.smwl');
+    clearScenePreview();
     state.level = level;
     state.fileName = 'New Level.smwl';
     state.encoding = 'utf-8';
@@ -1047,6 +1641,11 @@ function newLevel() {
     state.pipeWizard = null;
     state.accurate = null;
     state.regionDrag = null;
+    state.flameWizard = null;
+    state.scenePreview = null;
+    state.itemDrag = null;
+    state.eHeld = false;
+    resetSelectionState();
     state.scrollKeys.clear();
     state.waterKeys.clear();
     clearTimeout(state.waterCommitTimer);
@@ -1066,6 +1665,7 @@ function newLevel() {
     updateUndoButtons();
     updateStatus();
     updateDeleteModeUI();
+    updateImitatorUI();
     toast(t('toast.newLevel', { w: 3200, h: 480 }));
   } catch (err) {
     toast(t('toast.openFailed', { msg: err.message }), true);
@@ -1161,6 +1761,7 @@ function recordSaveHistory(name, bytes, format) {
  */
 async function saveLevel(mode = 'gzip', { saveAs = false } = {}) {
   if (!state.level) { toast(t('toast.noLevel'), true); return false; }
+  if (state.scenePreview) { clearScenePreview(); syncLevelPane(); }
   mode = normalizeSaveMode(mode);
   if (state.saving) return false;
   state.saving = true;
@@ -1243,6 +1844,7 @@ function saveCurrent() {
 
 function exportJson() {
   if (!state.level) { toast(t('toast.noLevel'), true); return; }
+  if (state.scenePreview) { clearScenePreview(); syncLevelPane(); }
   const json = JSON.stringify(state.level.toJSON(), null, 2);
   downloadBytes(`${baseName()}.json`, new TextEncoder().encode(json), 'application/json');
   toast(t('toast.json'));
@@ -1771,6 +2373,7 @@ function collectPanoramaImages(lv, add) {
 async function buildPanorama() {
   const lv = state.level;
   if (!lv) throw new Error('no level');
+  if (state.scenePreview) { clearScenePreview(); syncLevelPane(); requestRender(); }
   const scale = panoramaScale(lv);
   const w = Math.max(1, Math.round(lv.width * scale));
   const h = Math.max(1, Math.round(lv.height * scale));
@@ -1960,6 +2563,7 @@ function renderPalette() {
   }
   const cat = Number(catKey);
   $('#palette-info').textContent = t('palette.objHint', { cat: catLabel(cat) });
+  const lightStr = getLightString();
   for (const code of paletteCodes(cat)) {
     const cell = document.createElement('button');
     cell.className = 'cell' + (state.tool.kind === 'object' && state.tool.cat === cat && state.tool.code === code ? ' active' : '');
@@ -2009,6 +2613,19 @@ function renderPalette() {
     tag.className = 'tag';
     tag.textContent = String(code);
     cell.appendChild(tag);
+    const lightBit = lightBitForItem(cat, code);
+    if (lightBit) {
+      const on = lightStr.charAt(lightBit - 1) === '1';
+      const bulb = document.createElement('span');
+      bulb.className = 'light-bulb' + (on ? ' on' : '');
+      bulb.dataset.bit = String(lightBit);
+      bulb.title = t('light.bulbTitle', { bit: lightBit, state: on ? t('light.on') : t('light.off') });
+      bulb.setAttribute('role', 'button');
+      bulb.onclick = (e) => { e.preventDefault(); e.stopPropagation(); toggleLightBit(lightBit); };
+      bulb.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); toggleLightBit(lightBit); };
+      cell.appendChild(bulb);
+      cell.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); toggleLightBit(lightBit); };
+    }
     cell.title = itemDisplayName(cat, code);
     cell.onclick = () => {
       state.tool = { kind: 'object', cat, code };
@@ -2067,6 +2684,42 @@ function rangeControl(value, range, onCommit) {
   wrap.appendChild(input);
   wrap.appendChild(out);
   return wrap;
+}
+
+/* ---- PARAM-13 光照系统：lightobject 71 位、面板灯泡（右击翻转）与额外照明 59–68 ---- */
+function getLightString() {
+  const lv = state.level;
+  if (!lv) return normalizeLightString('');
+  const e = lv.settings.get('lightobject');
+  return normalizeLightString(e ? e.value : '');
+}
+
+function toggleLightBit(bit) {
+  const lv = state.level;
+  if (!lv) return;
+  const n = Number(bit);
+  if (!Number.isInteger(n) || n < 1 || n > 71) return;
+  const cur = getLightString();
+  const next = toggleLightBitInString(cur, n);
+  if (next === cur) return;
+  const oldSnap = lv.captureSetting('lightobject');
+  const newSnap = {
+    key: 'lightobject',
+    exists: true,
+    index: oldSnap.exists ? oldSnap.index : lv.tail.length,
+    entry: { key: 'lightobject', value: next, raw: `lightobject=${next}`, dirty: true },
+  };
+  const apply = (snap) => {
+    lv.restoreSetting(snap);
+    afterMutation();
+    requestRender();
+    renderPalette();
+    buildLevelPane();
+  };
+  pushCommand(t('cmd.light', { bit: n }), () => apply(oldSnap), () => apply(newSnap));
+  apply(newSnap);
+  const on = next[n - 1] === '1';
+  toast(t('light.toggled', { bit: n, state: on ? t('light.on') : t('light.off') }));
 }
 
 function buildLevelPane() {
@@ -2251,6 +2904,41 @@ function buildLevelPane() {
   }
   pane.appendChild(fluid);
 
+  const lightSec = document.createElement('div');
+  lightSec.className = 'section';
+  lightSec.innerHTML = '<h3>' + t('light.title') + '</h3>';
+  const lightHint = document.createElement('div');
+  lightHint.className = 'readout';
+  lightHint.textContent = t('light.hint');
+  lightSec.appendChild(lightHint);
+  const lightStr = getLightString();
+  const lightSummary = document.createElement('div');
+  lightSummary.className = 'readout';
+  lightSummary.id = 'light-summary';
+  lightSummary.textContent = t('light.summary', { on: countLitBits(lightStr) });
+  lightSec.appendChild(lightSummary);
+  const lightRaw = document.createElement('input');
+  lightRaw.type = 'text';
+  lightRaw.readOnly = true;
+  lightRaw.className = 'mono light-object-string';
+  lightRaw.id = 'light-object-string';
+  lightRaw.value = lightStr;
+  lightRaw.title = t('light.object');
+  lightSec.appendChild(lightRaw);
+  for (const { bit, labelKey } of EXTRA_LIGHT_BITS) {
+    const row = document.createElement('label');
+    row.className = 'chk';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = 'light-bit-' + bit;
+    box.checked = lightStr.charAt(bit - 1) === '1';
+    box.onchange = () => toggleLightBit(bit);
+    row.appendChild(box);
+    row.appendChild(document.createTextNode(t(labelKey) + ' (' + bit + ')'));
+    lightSec.appendChild(row);
+  }
+  pane.appendChild(lightSec);
+
   const exportSec = document.createElement('div');
   exportSec.className = 'section';
   exportSec.innerHTML = `<h3>${t('level.export')}</h3>`;
@@ -2378,6 +3066,17 @@ function buildEditorPane() {
   autoSolidRow.appendChild(autoSolidBox);
   autoSolidRow.appendChild(document.createTextNode(t('editor.autosolid')));
   display.appendChild(autoSolidRow);
+  const autopairRow = document.createElement('label');
+  autopairRow.className = 'chk';
+  autopairRow.title = t('editor.autopairHint');
+  const autopairBox = document.createElement('input');
+  autopairBox.type = 'checkbox';
+  autopairBox.id = 'ed-autopair';
+  autopairBox.checked = state.autopairEnabled;
+  autopairBox.onchange = () => setAutopairEnabled(autopairBox.checked, { quiet: true });
+  autopairRow.appendChild(autopairBox);
+  autopairRow.appendChild(document.createTextNode(t('editor.autopair')));
+  display.appendChild(autopairRow);
   const delModeRow = document.createElement('label');
   delModeRow.className = 'chk';
   delModeRow.title = t('editor.deleteModeHint');
@@ -2485,7 +3184,141 @@ function buildEditorPane() {
   histBtns.appendChild(clearHist);
   saveSec.appendChild(histBtns);
   pane.appendChild(saveSec);
+  pane.appendChild(buildKeySection());
   renderHistoryList();
+}
+
+/* ---- SET-07 快捷键重绑定：监听/冲突提示/恢复默认/localStorage 持久化 ---- */
+function loadKeyBindings() {
+  try {
+    const raw = localStorage.getItem(KEYBINDINGS_KEY);
+    state.keyBindings = normalizeBindings(raw ? JSON.parse(raw) : null);
+  } catch {
+    state.keyBindings = makeDefaultBindings();
+  }
+}
+
+function saveKeyBindings() {
+  try { localStorage.setItem(KEYBINDINGS_KEY, JSON.stringify(state.keyBindings)); } catch { /* ignore */ }
+}
+
+function actionLabel(id) {
+  const a = KEY_ACTIONS.find((x) => x.id === id);
+  return a ? t(a.labelKey) : id;
+}
+
+function setKeyStatus(key, vars = null) {
+  state.keyStatus = key ? { key, vars: vars || {} } : null;
+}
+
+function matchesKey(e, id) {
+  const b = state.keyBindings[id];
+  if (!b) return false;
+  const ctrl = !!(e.ctrlKey || e.metaKey);
+  return !!b.ctrl === ctrl && !!b.alt === !!e.altKey && !!b.shift === !!e.shiftKey && b.code === e.code;
+}
+
+function handleKeyCapture(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  const actionId = state.keyCapture;
+  if (!actionId) return;
+  if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    state.keyCapture = null;
+    setKeyStatus('key.cancel');
+    buildEditorPane();
+    return;
+  }
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+  const binding = eventToBinding(e);
+  const reserved = reservedReason(binding);
+  if (reserved) {
+    state.keyCapture = null;
+    setKeyStatus(reserved);
+    buildEditorPane();
+    toast(t(reserved), true);
+    return;
+  }
+  const conflict = findBindingConflict(state.keyBindings, actionId, binding);
+  if (conflict) {
+    state.keyCapture = null;
+    setKeyStatus('key.conflict', { key: bindingLabel(binding), other: actionLabel(conflict) });
+    buildEditorPane();
+    toast(t('key.conflict', { key: bindingLabel(binding), other: actionLabel(conflict) }), true);
+    return;
+  }
+  state.keyBindings[actionId] = binding;
+  saveKeyBindings();
+  state.keyCapture = null;
+  setKeyStatus('key.assigned', { action: actionLabel(actionId), key: bindingLabel(binding) });
+  buildEditorPane();
+  toast(t('key.assigned', { action: actionLabel(actionId), key: bindingLabel(binding) }));
+}
+
+function resetKeyBindings() {
+  state.keyBindings = makeDefaultBindings();
+  state.keyCapture = null;
+  saveKeyBindings();
+  setKeyStatus('key.reset');
+  buildEditorPane();
+  toast(t('key.reset'));
+}
+
+function buildKeySection() {
+  const sec = document.createElement('div');
+  sec.className = 'section';
+  const h = document.createElement('h3');
+  h.textContent = t('editor.keys');
+  sec.appendChild(h);
+  const hint = document.createElement('div');
+  hint.className = 'readout';
+  hint.textContent = t('editor.keysHint');
+  sec.appendChild(hint);
+  const conflicts = listBindingConflicts(state.keyBindings);
+  if (conflicts.length) {
+    const warn = document.createElement('div');
+    warn.className = 'warn-text';
+    warn.id = 'key-conflict-warning';
+    warn.textContent = t('key.conflicts', { list: conflicts.map((c) => c.label + ' → ' + c.actions.map(actionLabel).join(' / ')).join('；') });
+    sec.appendChild(warn);
+  }
+  if (state.keyStatus) {
+    const status = document.createElement('div');
+    status.className = 'readout';
+    status.id = 'key-status';
+    status.textContent = t(state.keyStatus.key, state.keyStatus.vars);
+    sec.appendChild(status);
+  }
+  for (const action of KEY_ACTIONS) {
+    const row = document.createElement('div');
+    row.className = 'field key-row';
+    const label = document.createElement('label');
+    label.textContent = actionLabel(action.id);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'key-btn-' + action.id;
+    btn.className = 'key-binding' + (state.keyCapture === action.id ? ' listening' : '');
+    btn.textContent = state.keyCapture === action.id ? t('key.listening') : bindingLabel(state.keyBindings[action.id]);
+    btn.onclick = () => {
+      state.keyCapture = action.id;
+      setKeyStatus('key.pressKey', { action: actionLabel(action.id) });
+      buildEditorPane();
+      toast(t('key.pressKey', { action: actionLabel(action.id) }));
+    };
+    row.appendChild(label);
+    row.appendChild(btn);
+    sec.appendChild(row);
+  }
+  const btns = document.createElement('div');
+  btns.className = 'btn-row';
+  const reset = document.createElement('button');
+  reset.type = 'button';
+  reset.id = 'key-reset';
+  reset.textContent = t('key.resetBtn');
+  reset.onclick = resetKeyBindings;
+  btns.appendChild(reset);
+  sec.appendChild(btns);
+  return sec;
 }
 
 function updateLevelInfo() {
@@ -3562,6 +4395,48 @@ function applyPipeEditorState(item, next) {
 function paramValueError(item, f, values) {
   const v = Math.trunc(Number(values[f.key]));
   if (!Number.isFinite(v)) return 'toast.invalidNumber';
+  if (item.cat === 0 && item.code === 35 && f.key === 'jumph' && (v < 1 || v > 999)) return 'toast.jumpHeightRange';
+  if (item.cat === 1 && item.code === 42 && f.key === 'block' && !isValidImitatorBlock(v)) return 'toast.imitatorBlockRange';
+  if (item.cat === 0 && item.code === 43 && f.key === 'shell' && (v < 0 || v > 11)) return 'toast.shellRange';
+  if (item.cat === 0 && (item.code === 17 || item.code === 22 || item.code === 37) && f.key === 'dir' && (v < 0 || v > 3)) return 'toast.dirRange';
+  if (item.cat === 0 && item.code === 49) {
+    if (f.key === 'dir' && (v < 0 || v > 3)) return 'toast.dirRange';
+    if (f.key === 'cycle' && (v < 0 || v > 1)) return 'toast.cycleRange';
+  }
+  if (item.cat === 0 && item.code === 20) {
+    if (f.key === 'radius' && (v < 0 || v > 999)) return 'toast.radiusRange';
+    if (f.key === 'startAngle' && (v < 0 || v > 359)) return 'toast.angleRange';
+    if (f.key === 'radarSpeed' && (v < 0 || v > 999)) return 'toast.speedRange';
+    if (f.key === 'isPetal' && (v !== 0 && v !== 1)) return 'toast.petalRange';
+    if (f.key === 'maxRadius' && (v < 0 || v > 999)) return 'toast.radiusRange';
+    if (f.key === 'radiusSpeed' && (v < -99 || v > 99)) return 'toast.radiusSpeedRange';
+  }
+  if (item.cat === 0 && item.code === 39) {
+    if (f.key === 'radius' && (v < 0 || v > 999)) return 'toast.radiusRange';
+    if (f.key === 'startAngle' && (v < 0 || v > 359)) return 'toast.angleRange';
+    if (f.key === 'count' && (v < 1 || v > 360)) return 'toast.countRange';
+    if (f.key === 'rotation' && (v !== 0 && v !== 1)) return 'toast.rotationRange';
+  }
+  if (item.cat === 2 && item.code === 23) {
+    if (f.key === 'speed' && (v < 0 || v > 6000)) return 'toast.scrollSpeedRange';
+    if (f.key === 'halfOpen' && (v !== 0 && v !== 1)) return 'toast.halfOpenRange';
+  }
+  if (item.cat === 2 && item.code === 25) {
+    if (f.key === 'bridgeType' && (v < 0 || v > 5)) return 'toast.bridgeTypeRange';
+    if (f.key === 'bridgeStyle' && (v < 0 || v > 18)) return 'toast.bridgeStyleRange';
+  }
+  if (item.cat === 2 && item.code >= 27 && item.code <= 29) {
+    if (f.key === 'color' && (v < 0 || v > 7)) return 'toast.colorRange';
+  }
+  if (item.cat === 2 && item.code === 31 && f.key === 'solidType' && (v < 0 || v > 2)) return 'toast.solidTypeRange';
+  if (item.cat === 2 && item.code === 33) {
+    if (['bgmChange', 'bgpChange', 'weatherChange'].includes(f.key) && (v !== 0 && v !== 1)) return 'toast.sceneFlagRange';
+    if (f.key === 'linked' && (v < 0 || v > 2)) return 'toast.sceneLinkedRange';
+    if (f.key === 'bgmId' && (v < 0 || v > 999)) return 'toast.sceneIdRange';
+    if (f.key === 'bgpId' && (v < 0 || v > 99)) return 'toast.sceneIdRange';
+    if (WEATHER_RANGES[f.key] && (v < WEATHER_RANGES[f.key].min || v > WEATHER_RANGES[f.key].max)) return 'toast.weatherRange';
+    if (f.key === 'waterHeight' && (v < -64 || v > COORD_MAX)) return 'toast.waterHeightRange';
+  }
   if (item.cat === 0 && (item.code === 40 || item.code === 41)) {
     if (f.key === 'swimType' || f.key === 'flyType') {
       if (v < 0 || v > 2) return 'toast.fishStyleRange';
@@ -3784,7 +4659,9 @@ function buildItemPane() {
         for (const opt of f.options) {
           const o = document.createElement('option');
           o.value = String(opt.value);
-          o.textContent = t(opt.labelKey) || String(opt.value);
+          let optText = opt.labelKey ? t(opt.labelKey) : '';
+          if (!optText || optText === opt.labelKey) optText = opt.fallback || String(opt.value);
+          o.textContent = optText;
           select.appendChild(o);
         }
         select.value = String(values[f.key] ?? 0);
@@ -3806,6 +4683,11 @@ function buildItemPane() {
     }
     pane.appendChild(sec);
   }
+
+  const trackSec = buildTrackSection(item);
+  if (trackSec) pane.appendChild(trackSec);
+  const toolSec = buildParamToolsSection(item);
+  if (toolSec) pane.appendChild(toolSec);
 
   const rawSec = document.createElement('div');
   rawSec.className = 'section';
@@ -3847,6 +4729,91 @@ function buildItemPane() {
   pane.appendChild(actions);
 }
 
+function buildTrackSection(item) {
+  const lv = state.level;
+  if (!lv || item.cat !== 0 || (item.code !== 20 && item.code !== 39)) return null;
+  const all = lv.items.filter((it) => it.cat === item.cat && it.code === item.code && it.x === item.x && it.y === item.y);
+  const sec = document.createElement('div');
+  sec.className = 'section';
+  const h = document.createElement('h3');
+  h.textContent = t(item.code === 20 ? 'spot.tracksHeading' : 'goldfly.tracksHeading', { n: all.length });
+  sec.appendChild(h);
+  for (let i = 0; i < all.length; i++) {
+    const tr = all[i];
+    const v = readExtra(0, item.code, tr.extra || '');
+    const row = document.createElement('div');
+    row.className = 'track-row';
+    const label = document.createElement('span');
+    label.className = 'mono track-label';
+    label.textContent = item.code === 20
+      ? t('spot.trackSummary', { n: i + 1, radius: v.radius, angle: v.startAngle, speed: v.radarSpeed, petal: v.isPetal ? t('spot.petalMark') : '' })
+      : t('goldfly.trackSummary', { n: i + 1, radius: v.radius, angle: v.startAngle, count: v.count, dir: v.rotation ? t('xf.rotation1') : t('xf.rotation0') });
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.textContent = t('track.edit');
+    edit.disabled = tr === item;
+    edit.onclick = () => selectItem(tr);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = t('track.delete');
+    del.onclick = () => deleteItem(tr);
+    row.appendChild(label);
+    row.appendChild(edit);
+    row.appendChild(del);
+    sec.appendChild(row);
+  }
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.id = item.code === 20 ? 'spot-add-track' : 'goldfly-add-track';
+  add.textContent = t('track.add');
+  add.onclick = () => {
+    const idx = all.length;
+    const extra = item.code === 20
+      ? writeExtra(0, 20, { radius: 96, startAngle: (idx * 45) % 360, radarSpeed: 1, isPetal: 0 }, '')
+      : writeExtra(0, 39, { radius: 64 + idx * 8, startAngle: (idx * 30) % 360, count: 12, rotation: 0 }, '');
+    const newItem = lv.addItem({ cat: 0, code: item.code, x: item.x, y: item.y, extra, raw: '', dirty: true });
+    pushCommand(t('cmd.addTrack'),
+      () => { lv.removeItem(newItem); if (state.selected === newItem) state.selected = null; afterMutation(); buildItemPane(); },
+      () => { if (!lv.items.includes(newItem)) lv.addItem(newItem); afterMutation(); buildItemPane(); });
+    afterMutation();
+    buildItemPane();
+  };
+  sec.appendChild(add);
+  const hint = document.createElement('div');
+  hint.className = 'readout';
+  hint.textContent = t(item.code === 20 ? 'spot.tracksHint' : 'goldfly.tracksHint');
+  sec.appendChild(hint);
+  return sec;
+}
+
+function buildParamToolsSection(item) {
+  const wrap = document.createElement('div');
+  wrap.className = 'section';
+  const h = document.createElement('h3');
+  h.textContent = t('item.quickTools');
+  wrap.appendChild(h);
+  const row = document.createElement('div');
+  row.className = 'btn-row wrap';
+  const addBtn = (id, label, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = id;
+    b.textContent = label;
+    b.onclick = fn;
+    row.appendChild(b);
+  };
+  if (item.cat === 0 && item.code === 35) addBtn('btn-jump-height', t('jump.open'), openJumpHeightDialog);
+  if (item.cat === 2 && item.code === 23) addBtn('btn-scroll-edit', t('scroll.open'), openAutoscrollDialog);
+  if (item.cat === 2 && item.code === 33) {
+    addBtn('btn-scene-edit', t('scene.open'), () => openSceneControlDialog(item));
+    const active = state.scenePreview && state.scenePreview.item === item;
+    addBtn('btn-scene-preview', active ? t('scene.stopPreview') : t('scene.startPreview'), () => toggleScenePreview(item));
+  }
+  if (!row.children.length) return null;
+  wrap.appendChild(row);
+  return wrap;
+}
+
 function focusItem(item) {
   const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
   const s = Math.max(state.view.scale, 1);
@@ -3859,6 +4826,10 @@ function focusItem(item) {
 
 function deleteItem(item) {
   const lv = state.level;
+  if (state.scenePreview && state.scenePreview.item === item) {
+    clearScenePreview();
+    syncLevelPane();
+  }
   const entry = lv.tail.find((e) => e.kind === 'item' && e.item === item);
   if (!entry) return;
   const idx = lv.tail.indexOf(entry);
@@ -3914,6 +4885,10 @@ function removeItemsAndSetCell(itemsToRemove, cx, cy, newCell, label) {
 }
 
 function selectItem(item) {
+  if (state.scenePreview && state.scenePreview.item !== item) {
+    clearScenePreview();
+    syncLevelPane();
+  }
   state.selected = item;
   const tabs = $('#right-tabs');
   tabs.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.pane === 'item'));
@@ -4014,12 +4989,16 @@ function render() {
   drawPipeOverlays(lv, vx, vy, viewW, viewH, 256);
   drawRegionOverlays(lv, vx, vy, viewW, viewH, 256);
   drawMainLayer(lv, vx, vy, viewW, viewH);
+  drawParamOverlays(lv, vx, vy, viewW, viewH, 256);
   if (state.showSolid) drawSolidLayer(lv, vx, vy, viewW, viewH);
   drawSelectionHighlight(lv);
   drawAccurateHighlight();
-  drawHover(lv);
+  if (!state.selection.active) drawHover(lv);
   if (state.tool && state.tool.kind === 'pipe') drawPipeWizardPreview(lv);
+  drawFlameWizardPreview(lv);
+  drawItemDragPreview(lv);
   if (state.regionDrag) drawRegionDragPreview(lv);
+  drawSelectionOverlay(lv);
   updateScrollbars();
 }
 
@@ -4157,6 +5136,8 @@ function stepBackgroundAnimation(now) {
 }
 
 function drawTerrain(lv, vx, vy, viewW, viewH) {
+  const dim = !state.exportMode && isImitatorMode();
+  if (dim) { ctx.save(); ctx.globalAlpha = 0.4; }
   const colors = canvasColors();
   const sheet = MANIFEST.blockCells;
   const sheetImg = getImage('s_blocks_sheet', 0);
@@ -4186,9 +5167,12 @@ function drawTerrain(lv, vx, vy, viewW, viewH) {
       }
     }
   }
+  if (dim) ctx.restore();
 }
 
 function drawGrid(lv, vx, vy, viewW, viewH) {
+  const dim = !state.exportMode && isImitatorMode();
+  if (dim) { ctx.save(); ctx.globalAlpha = 0.4; }
   const colors = canvasColors();
   const step = CELL;
   ctx.strokeStyle = colors.grid;
@@ -4211,6 +5195,7 @@ function drawGrid(lv, vx, vy, viewW, viewH) {
   ctx.strokeStyle = colors.room;
   ctx.lineWidth = 2 / state.view.scale;
   ctx.strokeRect(0, 0, lv.width, lv.height);
+  if (dim) ctx.restore();
 }
 
 function isSolidMarker(item) {
@@ -4566,8 +5551,21 @@ function completePipeWizard() {
 function handleRightClick(cx, cy) {
   const lv = state.level;
   if (!lv) return;
+  if (state.selection.active) {
+    if (state.selection.copying || state.selection.copyDrag || state.selection.moveDrag || state.selection.rectDrag) {
+      cancelSelectionDrags();
+    } else {
+      state.selection.items = [];
+      state.selection.blocks = [];
+      state.selection.lastRect = null;
+      updateSelectionUI();
+      requestRender();
+    }
+    return;
+  }
   if (state.deleteMode) { deleteModeClear(cx, cy); return; }
   if (state.pipeWizard) { cancelPipeWizard(); return; }
+  if (state.flameWizard) { cancelFlameWizard(); return; }
   if (state.accurate) endAccurateMove();
   const tool = state.tool;
   if (!tool || tool.kind === 'eraser') { eraseAt(cx, cy); return; }
@@ -4653,6 +5651,278 @@ function sceneryDisplayCode(item) {
   return item.code;
 }
 
+/** 参数类物件的编辑器画布叠加预览（编号/连线/视口框、跳跃高度线、金飞龟/探照灯轨道、场景联动线） */
+/* ---- EDIT-10 E 键拖动带参数物件（20/23/26/32/33，多轨 20/39 同坐标整组） ---- */
+function isEDragItem(it) {
+  if (!it) return false;
+  if (it.cat === 0 && (it.code === 20 || it.code === 39)) return true;
+  return it.cat === 2 && (it.code === 23 || it.code === 26 || it.code === 32 || it.code === 33);
+}
+
+function beginItemDrag(e, cx, cy) {
+  const lv = state.level;
+  if (!lv) return false;
+  const list = itemsInCell(cx, cy).filter(isEDragItem);
+  if (!list.length) return false;
+  const top = list[list.length - 1];
+  const same = lv.items.filter((it) => it !== top && it.cat === top.cat && it.code === top.code && it.x === top.x && it.y === top.y);
+  const group = [...same, top];
+  cancelPendingClick();
+  cancelRegionDrag();
+  selectItem(top);
+  const startWorld = state.mouseWorld || screenToWorld(e.clientX, e.clientY);
+  const startCell = cellAt(startWorld.x, startWorld.y);
+  state.itemDrag = {
+    pointerId: e.pointerId,
+    startClient: { x: e.clientX, y: e.clientY },
+    startWorld,
+    startCell,
+    dxCells: 0,
+    dyCells: 0,
+    moved: false,
+    items: group.map((it) => ({ item: it, x: it.x, y: it.y, extra: it.extra || '' })),
+  };
+  canvas.classList.add('item-dragging');
+  requestRender();
+  return true;
+}
+
+function updateItemDrag(e) {
+  const d = state.itemDrag;
+  if (!d) return;
+  const w = screenToWorld(e.clientX, e.clientY);
+  state.mouseWorld = { x: w.x, y: w.y };
+  const c = cellAt(w.x, w.y);
+  d.dxCells = c.cx - d.startCell.cx;
+  d.dyCells = c.cy - d.startCell.cy;
+  d.moved = d.dxCells !== 0 || d.dyCells !== 0;
+  state.hover = { cx: c.cx, cy: c.cy };
+  requestRender();
+}
+
+function cancelItemDrag() {
+  if (!state.itemDrag) return;
+  state.itemDrag = null;
+  canvas.classList.remove('item-dragging');
+  requestRender();
+}
+
+function finishItemDrag(e) {
+  const d = state.itemDrag;
+  if (!d) return;
+  state.itemDrag = null;
+  canvas.classList.remove('item-dragging');
+  const lv = state.level;
+  if (!e || e.type !== 'pointerup' || !d.moved || !lv) { requestRender(); return; }
+  const dx = d.dxCells * CELL;
+  const dy = d.dyCells * CELL;
+  const oldStates = d.items.map(({ item, x, y, extra }) => ({ item, x, y, extra }));
+  const newStates = d.items.map(({ item, x, y, extra }) => {
+    let nextExtra = extra;
+    if (item.cat === 2 && item.code === 32) {
+      const v = readExtra(2, 32, extra);
+      if (v.type === 2) {
+        v.areaEndX += dx;
+        v.areaEndY += dy;
+        nextExtra = writeExtra(2, 32, v, extra);
+      }
+    }
+    return { item, x: x + dx, y: y + dy, extra: nextExtra };
+  });
+  const bad = newStates.some((s) => !isValidCoordValue(s.x) || !isValidCoordValue(s.y));
+  if (bad) { toast(t('toast.coordRange', { min: COORD_MIN, max: COORD_MAX }), true); requestRender(); return; }
+  const apply = (states) => {
+    for (const s of states) {
+      s.item.x = s.x;
+      s.item.y = s.y;
+      s.item.extra = s.extra;
+      s.item.dirty = true;
+    }
+    afterMutation();
+    if (state.selected) buildItemPane();
+  };
+  pushCommand(t('cmd.dragMove'), () => apply(oldStates), () => apply(newStates));
+  apply(newStates);
+  toast(t('toast.dragged', { dx: d.dxCells, dy: d.dyCells }));
+  requestRender();
+}
+
+function drawItemDragPreview(lv) {
+  const d = state.itemDrag;
+  if (!d || !d.moved) return;
+  const dx = d.dxCells * CELL;
+  const dy = d.dyCells * CELL;
+  const scale = state.view.scale;
+  const accent = canvasColors().accent;
+  ctx.save();
+  for (const it of d.items) {
+    const [ex, ey] = toEditor(it.item.cat, it.item.code, it.x, it.y);
+    const nx = ex + dx;
+    const ny = ey + dy;
+    ctx.fillStyle = 'rgba(91,212,122,.18)';
+    ctx.fillRect(nx, ny, CELL, CELL);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2 / scale;
+    ctx.setLineDash([5 / scale, 3 / scale]);
+    ctx.strokeRect(nx + 1, ny + 1, CELL - 2, CELL - 2);
+    ctx.setLineDash([]);
+    const pseudo = { cat: it.item.cat, code: it.item.code, x: 0, y: 0, extra: it.item.extra || '' };
+    drawObjectIcon(pseudo, nx, ny, 0.8);
+  }
+  ctx.restore();
+}
+
+function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
+  const scale = state.view.scale;
+  const cull = (ex, ey) => ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin;
+  const drawLabel = (text, x, y, color = '#ffffff', size = 12) => {
+    ctx.save();
+    ctx.font = `bold ${size / scale}px ui-monospace, monospace`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3 / scale;
+    ctx.strokeStyle = 'rgba(0,0,0,.85)';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  };
+  // ---- 强制卷轴 23：编号、连线、速度、悬停/选中 640x480 视口框 ----
+  const scrolls = lv.items.filter((it) => it.cat === 2 && it.code === 23);
+  let prev = null;
+  let prevVals = null;
+  for (let i = 0; i < scrolls.length; i++) {
+    const it = scrolls[i];
+    const [ex, ey] = toEditor(it.cat, it.code, it.x, it.y);
+    const vals = readExtra(2, 23, it.extra || '');
+    if (prev) {
+      const pv = prevVals || {};
+      const [pex, pey] = toEditor(prev.cat, prev.code, prev.x, prev.y);
+      ctx.save();
+      ctx.strokeStyle = pv.halfOpen ? 'rgb(255,150,0)' : 'rgb(60,210,90)';
+      ctx.lineWidth = 2 / scale;
+      ctx.beginPath();
+      ctx.moveTo(pex + 16, pey + 16);
+      ctx.lineTo(ex + 16, ey + 16);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (!cull(ex, ey)) {
+      drawLabel(String(i), ex + 3, ey + 11, '#ffffff', 13);
+      const speedText = String(Math.round((vals.speed / 100) * 100) / 100);
+      drawLabel(speedText, ex + 32, ey + 42, '#ffe9a8', 11);
+      const hovered = state.hover.cx === Math.floor(ex / CELL) && state.hover.cy === Math.floor(ey / CELL);
+      if (it === state.selected || hovered) {
+        const color = vals.halfOpen ? 'rgb(255,150,0)' : 'rgb(60,210,90)';
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5 / scale;
+        ctx.setLineDash([8 / scale, 4 / scale]);
+        ctx.strokeRect(ex + 16 - 320, ey + 16 - 240, 640, 480);
+        ctx.setLineDash([]);
+        ctx.strokeRect(ex + 16 - 319, ey + 16 - 239, 638, 478);
+        ctx.restore();
+      }
+    }
+    prev = it;
+    prevVals = vals;
+  }
+  for (const item of lv.items) {
+    const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+    if (cull(ex, ey)) continue;
+    // ---- 可调跳乌龟 35：高度线与落点 ----
+    if (item.cat === 0 && item.code === 35) {
+      const vals = readExtra(0, 35, item.extra || '');
+      const jh = Math.max(0, Math.min(999, vals.jumph | 0));
+      if (jh <= 0) continue;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,.85)';
+      ctx.lineWidth = 2 / scale;
+      ctx.setLineDash([5 / scale, 3 / scale]);
+      ctx.beginPath();
+      ctx.moveTo(ex + 16, ey);
+      ctx.lineTo(ex + 16, ey - jh);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,255,255,.45)';
+      ctx.beginPath();
+      ctx.ellipse(ex + 16, ey - jh, 10, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      drawLabel(String(jh), ex + 20, ey - jh - 8, '#ffe9a8', 11);
+      continue;
+    }
+    // ---- 金飞龟 39：轨道圆 + 多只飞龟预览 ----
+    if (item.cat === 0 && item.code === 39) {
+      const vals = readExtra(0, 39, item.extra || '');
+      const rad = Math.max(0, Math.min(999, vals.radius | 0));
+      const count = Math.max(1, Math.min(360, vals.count | 0));
+      const cx = ex + 16;
+      const cy = ey + 16;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,220,120,.75)';
+      ctx.lineWidth = 1.5 / scale;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      const base = ((-vals.startAngle) / 360) * Math.PI * 2;
+      const dirSign = vals.rotation ? -1 : 1;
+      const shown = Math.min(count, 60);
+      for (let i = 0; i < shown; i++) {
+        const a = base + dirSign * ((Math.PI * 2 * i) / count);
+        drawPanoSprite('s_troopagoldfly', 1, cx + rad * Math.cos(a), cy + rad * Math.sin(a));
+      }
+      drawLabel(t('goldfly.trackLabel', { count, radius: rad }), ex + 2, ey + 46, '#ffe9a8', 10);
+      continue;
+    }
+    // ---- 探照灯 20：轨道圆 + 灯球；花瓣显示最大半径圆 ----
+    if (item.cat === 0 && item.code === 20) {
+      const vals = readExtra(0, 20, item.extra || '');
+      const rad = Math.max(0, Math.min(999, vals.radius | 0));
+      const cx = ex + 16;
+      const cy = ey + 16;
+      const petal = !!vals.isPetal;
+      ctx.save();
+      ctx.strokeStyle = petal ? 'rgba(255,180,80,.85)' : 'rgba(255,240,160,.8)';
+      ctx.lineWidth = 1.5 / scale;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.stroke();
+      if (petal) {
+        const maxR = Math.max(rad, Math.min(999, vals.maxRadius | 0));
+        ctx.setLineDash([6 / scale, 4 / scale]);
+        ctx.strokeStyle = 'rgba(255,140,60,.7)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, maxR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+      const startRad = (vals.startAngle / 360) * Math.PI * 2;
+      const ballX = cx + rad * Math.cos(startRad);
+      const ballY = cy - rad * Math.sin(startRad);
+      drawPanoSprite('s_roto', 0, ballX, ballY);
+      drawLabel(petal ? t('spot.petalLabel', { radius: rad, speed: vals.radiusSpeed }) : t('spot.trackLabel', { radius: rad, speed: vals.radarSpeed }), ex + 2, ey + 46, '#ffe9a8', 10);
+      continue;
+    }
+    // ---- 场景控制 33：联动红线 ----
+    if (item.cat === 2 && item.code === 33) {
+      const vals = readExtra(2, 33, item.extra || '');
+      if (vals.linked) {
+        ctx.save();
+        ctx.strokeStyle = 'rgb(255,60,60)';
+        ctx.lineWidth = 2 / scale;
+        ctx.beginPath();
+        ctx.moveTo(ex - 16, ey + 16);
+        ctx.lineTo(ex + 16, ey + 16);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+}
+
 function drawObjectIcon(item, ex, ey, alphaOverride) {
   if (!state.showIcons) return false;
   const code = sceneryDisplayCode(item);
@@ -4663,8 +5933,70 @@ function drawObjectIcon(item, ex, ey, alphaOverride) {
     const sheet = getImage('s_blocks_sheet', 0);
     if (!info || !sheet || !sheet.ok) return false;
     const prev = ctx.globalAlpha;
-    ctx.globalAlpha = prev * (alphaOverride ?? 1);
+    const defaultAlpha = isImitatorMode() ? 1 : 0.3;
+    ctx.globalAlpha = prev * (alphaOverride ?? defaultAlpha);
     ctx.drawImage(sheet, info.x, info.y, 32, 32, ex, ey, 32, 32);
+    ctx.globalAlpha = prev;
+    return true;
+  }
+  // 喷火枪（49）：按方向取 s_flamegun 帧（0 上 / 1 下 / 2 左 / 3 右）
+  if (item.cat === 0 && code === 49) {
+    const vals = readExtra(0, 49, item.extra || '');
+    const dir = Math.max(0, Math.min(3, vals.dir | 0));
+    const img = getImage('s_flamegun', dir);
+    if (!img || !img.ok) return false;
+    const prev = ctx.globalAlpha;
+    ctx.globalAlpha = prev * (alphaOverride ?? 1);
+    ctx.drawImage(img, ex, ey);
+    ctx.globalAlpha = prev;
+    return true;
+  }
+  // 强制卷轴（23）：halfOpen 决定 s_scrollcenter 白/橙帧
+  if (item.cat === 2 && code === 23) {
+    const vals = readExtra(2, 23, item.extra || '');
+    const img = getImage('s_scrollcenter', vals.halfOpen ? 1 : 0);
+    if (!img || !img.ok) return false;
+    const prev = ctx.globalAlpha;
+    ctx.globalAlpha = prev * 0.45 * (alphaOverride ?? 1);
+    ctx.drawImage(img, ex, ey);
+    ctx.globalAlpha = prev;
+    return true;
+  }
+  // 运输桥（25）：样式决定 s_platforms 帧，类型决定 s_platformlabels 箭头帧
+  if (item.cat === 2 && code === 25) {
+    const vals = readExtra(2, 25, item.extra || '');
+    const style = Math.max(0, Math.min(18, vals.bridgeStyle | 0));
+    const type = Math.max(0, Math.min(5, vals.bridgeType | 0));
+    const img = getImage('s_platforms', style);
+    if (!img || !img.ok) return false;
+    const prev = ctx.globalAlpha;
+    ctx.globalAlpha = prev * (alphaOverride ?? 1);
+    ctx.drawImage(img, ex, ey);
+    const label = getImage('s_platformlabels', type);
+    if (label && label.ok) ctx.drawImage(label, ex, ey);
+    ctx.globalAlpha = prev;
+    return true;
+  }
+  // 场景控制（33）：按 bgmChange/bgpChange 选 s_bgmchange 帧；无更改画深蓝方块
+  if (item.cat === 2 && code === 33) {
+    const vals = readExtra(2, 33, item.extra || '');
+    const prev = ctx.globalAlpha;
+    ctx.globalAlpha = prev * (alphaOverride ?? 1);
+    if (vals.bgmChange || vals.bgpChange) {
+      const frame = vals.bgmChange && vals.bgpChange ? 2 : (vals.bgmChange ? 0 : 1);
+      const img = getImage('s_bgmchange', frame);
+      if (img && img.ok) ctx.drawImage(img, ex, ey);
+    } else {
+      ctx.fillStyle = 'rgb(0,0,128)';
+      ctx.fillRect(ex, ey, CELL, CELL);
+      ctx.strokeStyle = 'rgba(255,255,255,.6)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ex + 0.5, ey + 0.5, CELL - 1, CELL - 1);
+    }
+    if (vals.weatherChange) {
+      const wi = getImage('s_weathericon', 0);
+      if (wi && wi.ok) ctx.drawImage(wi, ex + 2, ey + 2, 14, 14);
+    }
     ctx.globalAlpha = prev;
     return true;
   }
@@ -4704,6 +6036,167 @@ function categoryColor(cat) {
   return { 0: '#b5563e', 1: '#3f7f6e', 2: '#4a5f9e', 3: '#9e8a3a', 4: '#5d6b3f', 6: '#7a4a8f' }[cat] || '#555';
 }
 
+/* ---- EDIT-12 方块自动配对：F12/按钮开关、组合按钮行、预览/落点、8/68 特例 ---- */
+function currentAutopairCheck() {
+  if (!state.autopairEnabled || state.selection.active) return null;
+  if (!state.tool || state.tool.kind !== 'block') return null;
+  return autopairCheckFor(state.tool.id);
+}
+
+function drawAutopairMini(canvas, cells) {
+  const draw = () => {
+    const g = canvas.getContext('2d');
+    if (!g) return;
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    const img = getImage('s_blocks_sheet', 0);
+    let maxDx = 0;
+    let maxDy = 0;
+    for (const [dx, dy] of cells) { maxDx = Math.max(maxDx, dx); maxDy = Math.max(maxDy, dy); }
+    const cols = maxDx + 1;
+    const rows = maxDy + 1;
+    const size = Math.max(8, Math.min(20, Math.floor(Math.min((canvas.width - 6) / cols, (canvas.height - 6) / rows)) - 1));
+    for (const [dx, dy, id] of cells) {
+      const x = 3 + dx * (size + 1);
+      const y = 3 + dy * (size + 1);
+      const info = MANIFEST.blockCells[String(id)];
+      if (img && img.ok && info) {
+        g.drawImage(img, info.x, info.y, 32, 32, x, y, size, size);
+      } else {
+        g.fillStyle = '#5b6b8a';
+        g.fillRect(x, y, size, size);
+        g.fillStyle = '#fff';
+        g.font = '8px monospace';
+        g.fillText(String(id), x + 1, y + size - 2);
+      }
+    }
+  };
+  draw();
+  const img = getImage('s_blocks_sheet', 0);
+  if (img && !img.ok) {
+    img.addEventListener('load', draw, { once: true });
+    img.addEventListener('error', draw, { once: true });
+  }
+}
+
+function syncAutopairUI() {
+  const bar = $('#autopair-bar');
+  const btn = $('#btn-autopair');
+  const box = $('#ed-autopair');
+  if (btn) btn.classList.toggle('active', !!state.autopairEnabled);
+  if (box) box.checked = !!state.autopairEnabled;
+  if (!bar) return;
+  const check = currentAutopairCheck();
+  if (check && !autopairChoiceValid(check, state.autopairChoice)) state.autopairChoice = 0;
+  if (!check) {
+    bar.classList.add('hidden');
+    if (bar.dataset.check !== 'off') { bar.innerHTML = ''; bar.dataset.check = 'off'; }
+    return;
+  }
+  bar.classList.remove('hidden');
+  const key = [check.check, state.tool.id, state.autopairChoice].join('|');
+  if (bar.dataset.check === key) return;
+  bar.dataset.check = key;
+  bar.innerHTML = '';
+  const label = document.createElement('span');
+  label.className = 'ap-label';
+  label.textContent = t('autopair.bar', { id: state.tool.id, name: blockDisplayName(state.tool.id) });
+  bar.appendChild(label);
+  const addBtn = (choice, title, cells) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ap-btn' + (state.autopairChoice === choice ? ' active' : '');
+    b.title = title;
+    b.dataset.choice = String(choice);
+    if (cells) {
+      const c = document.createElement('canvas');
+      c.width = 46;
+      c.height = 46;
+      c.className = 'ap-mini';
+      b.appendChild(c);
+      drawAutopairMini(c, cells);
+    } else {
+      const span = document.createElement('span');
+      span.textContent = t('autopair.single');
+      b.appendChild(span);
+    }
+    b.onclick = () => {
+      state.autopairChoice = choice;
+      syncAutopairUI();
+      requestRender();
+      toast(t(choice ? 'autopair.chooseGroup' : 'autopair.chooseSingle', { id: choice }));
+    };
+    bar.appendChild(b);
+  };
+  addBtn(0, t('autopair.singleHint'), null);
+  for (const choice of check.choices) {
+    if (!choice) continue;
+    const g = AUTOPAIR_GROUPS[String(choice)];
+    if (!g) continue;
+    const detail = g.cells.map(([dx, dy, id]) => `(${dx},${dy}) ${blockDisplayName(id)}`).join(' / ');
+    addBtn(choice, t('autopair.group', { id: choice }) + ' — ' + detail, g.cells);
+  }
+}
+
+function setAutopairEnabled(on, { quiet = false } = {}) {
+  state.autopairEnabled = !!on;
+  try { localStorage.setItem(AUTOPAIR_KEY, state.autopairEnabled ? '1' : '0'); } catch { /* ignore */ }
+  syncAutopairUI();
+  requestRender();
+  if (!quiet) toast(t(state.autopairEnabled ? 'autopair.on' : 'autopair.off'));
+}
+
+function toggleAutopair() {
+  setAutopairEnabled(!state.autopairEnabled);
+}
+
+function applyAutopairAt(cx, cy) {
+  const lv = state.level;
+  const groupId = state.autopairChoice;
+  const group = AUTOPAIR_GROUPS[String(groupId)];
+  if (!lv || !group) return false;
+  const plan = autopairPlan(lv, groupId, cx, cy);
+  if (!plan.ok) { toast(t('autopair.invalid.' + plan.reason), true); return true; }
+  const cells = plan.cells.map((c) => ({ ...c, old: lv.cell(c.x, c.y) }));
+  const setAll = (useNew) => {
+    for (const c of cells) lv.setCell(c.x, c.y, useNew ? c.id : c.old);
+    afterMutation();
+    requestRender();
+  };
+  setAll(true);
+  pushCommand(t('cmd.autopair', { id: groupId }), () => setAll(false), () => setAll(true));
+  state.lastPointerDown = null;
+  toast(t('autopair.placed', { id: groupId, n: plan.cells.length }));
+  return true;
+}
+
+function drawAutopairHover(lv, cx, cy) {
+  const check = currentAutopairCheck();
+  if (!check || state.autopairChoice <= 0) return false;
+  const plan = autopairPlan(lv, state.autopairChoice, cx, cy);
+  const scale = state.view.scale;
+  const colors = canvasColors();
+  const img = getImage('s_blocks_sheet', 0);
+  for (const c of plan.cells) {
+    const x = c.x * CELL;
+    const y = c.y * CELL;
+    if (plan.ok) {
+      const info = MANIFEST.blockCells[String(c.id)];
+      ctx.globalAlpha = 0.55;
+      if (info && img && img.ok) ctx.drawImage(img, info.x, info.y, 32, 32, x, y, CELL, CELL);
+      else { ctx.fillStyle = colors.unmapped; ctx.fillRect(x, y, CELL, CELL); }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = colors.accent;
+    } else {
+      ctx.fillStyle = 'rgba(224, 96, 96, .35)';
+      ctx.fillRect(x, y, CELL, CELL);
+      ctx.strokeStyle = '#e06060';
+    }
+    ctx.lineWidth = 1.5 / scale;
+    ctx.strokeRect(x + 0.5, y + 0.5, CELL - 1, CELL - 1);
+  }
+  return true;
+}
+
 function drawHover(lv) {
   const { cx, cy } = state.hover;
   if (cx < 0 || cy < 0 || !state.tool) return;
@@ -4719,6 +6212,7 @@ function drawHover(lv) {
     return;
   }
   if (state.tool.kind === 'block') {
+    if (drawAutopairHover(lv, cx, cy)) return;
     const id = state.tool.id;
     const info = MANIFEST.blockCells[String(id)];
     const img = getImage('s_blocks_sheet', 0);
@@ -4845,6 +6339,766 @@ function updateScrollbars() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* EDIT-13/14/15 选区：U 进入、T 切匹配模式、拖框、移动、复制/粘贴、删除        */
+/* PARAM-02：水管按入口/出口分端选择、移动、复制（只选出口不复制）               */
+/* ------------------------------------------------------------------ */
+const SEL_MODE_ORDER = ['any', 'full', 'half'];
+
+function selectionCatForTool() {
+  if (state.deleteMode) return 'all';
+  const tool = state.tool;
+  if (!tool) return 'all';
+  if (tool.kind === 'block') return 'block';
+  if (tool.kind === 'object' && [0, 1, 2, 3].includes(tool.cat)) return 'cat' + tool.cat;
+  return 'all';
+}
+
+function hasSelectionContent() {
+  return state.selection.items.length > 0 || state.selection.blocks.length > 0;
+}
+
+function updateSelectionUI() {
+  const sel = state.selection;
+  const bar = $('#selection-bar');
+  const btn = $('#btn-select');
+  if (btn) btn.classList.toggle('active', sel.active);
+  if (!bar) return;
+  if (!sel.active) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  let info = t('sel.info', {
+    cat: t('sel.cat.' + sel.category), mode: t('sel.mode.' + sel.mode),
+    blocks: sel.blocks.length, items: sel.items.length,
+  });
+  if (sel.copying) info += t('sel.copying');
+  const infoEl = $('#selection-info');
+  if (infoEl) infoEl.textContent = info;
+  const copyBtn = $('#sel-copy');
+  if (copyBtn) copyBtn.disabled = !hasSelectionContent();
+  const pasteBtn = $('#sel-paste');
+  if (pasteBtn) pasteBtn.disabled = !state.clipboard;
+  syncAutopairUI();
+}
+
+function resetSelectionState() {
+  state.selection = {
+    active: false, category: 'all', mode: 'any', rect: null, lastRect: null,
+    items: [], blocks: [], copying: false, copyDrag: null, moveDrag: null, rectDrag: false,
+  };
+  state.clipboard = null;
+  canvas.classList.remove('selection-moving', 'selection-copying', 'selection-rect');
+  updateSelectionUI();
+}
+
+function enterSelectionMode() {
+  const sel = state.selection;
+  if (sel.active) return;
+  const category = selectionCatForTool();
+  cancelPendingClick();
+  cancelRegionDrag();
+  if (state.pipeWizard) cancelPipeWizard(false);
+  cancelFlameWizard(false);
+  if (state.deleteMode) { state.deleteMode = false; updateDeleteModeUI(); }
+  if (state.accurate) endAccurateMove();
+  state.eHeld = false;
+  canvas.classList.remove('grab');
+  sel.active = true;
+  sel.category = category;
+  sel.mode = 'any';
+  sel.rect = null;
+  sel.lastRect = null;
+  sel.items = [];
+  sel.blocks = [];
+  sel.copying = false;
+  sel.copyDrag = null;
+  sel.moveDrag = null;
+  sel.rectDrag = false;
+  state.selected = null;
+  buildItemPane();
+  updateSelectionUI();
+  updateStatus();
+  requestRender();
+  toast(t('sel.enter', { cat: t('sel.cat.' + category), mode: t('sel.mode.any') }));
+}
+
+function exitSelectionMode(showToast = true) {
+  const sel = state.selection;
+  if (!sel.active) return;
+  sel.active = false;
+  sel.rect = null;
+  sel.lastRect = null;
+  sel.items = [];
+  sel.blocks = [];
+  sel.copying = false;
+  sel.copyDrag = null;
+  sel.moveDrag = null;
+  sel.rectDrag = false;
+  canvas.classList.remove('selection-moving', 'selection-copying', 'selection-rect');
+  updateSelectionUI();
+  updateStatus();
+  requestRender();
+  if (showToast) toast(t('sel.exited'));
+}
+
+function toggleSelectionMode() {
+  if (state.selection.active) exitSelectionMode();
+  else enterSelectionMode();
+}
+
+function cancelSelectionDrags() {
+  const sel = state.selection;
+  sel.copyDrag = null;
+  sel.moveDrag = null;
+  sel.rect = null;
+  sel.rectDrag = false;
+  sel.copying = false;
+  canvas.classList.remove('selection-moving', 'selection-copying', 'selection-rect');
+  updateSelectionUI();
+  requestRender();
+}
+
+function cycleSelectionModeType() {
+  const sel = state.selection;
+  if (!sel.active) return;
+  const i = SEL_MODE_ORDER.indexOf(sel.mode);
+  sel.mode = SEL_MODE_ORDER[(i + 1) % SEL_MODE_ORDER.length];
+  if (sel.lastRect) {
+    const res = computeSelectionFromRect(sel.lastRect);
+    sel.blocks = res.blocks;
+    sel.items = res.items;
+  }
+  updateSelectionUI();
+  requestRender();
+  toast(t('sel.modeChanged', { mode: t('sel.mode.' + sel.mode) }));
+}
+
+function rectHitMode(selRect, x1, y1, x2, y2, mode) {
+  const ix1 = Math.max(selRect.x1, x1);
+  const ix2 = Math.min(selRect.x2, x2);
+  const iy1 = Math.max(selRect.y1, y1);
+  const iy2 = Math.min(selRect.y2, y2);
+  if (ix2 <= ix1 || iy2 <= iy1) return false;
+  if (mode === 'any') return true;
+  if (mode === 'full') return (ix2 - ix1) >= (x2 - x1) - 1e-6 && (iy2 - iy1) >= (y2 - y1) - 1e-6;
+  return (ix2 - ix1) * (iy2 - iy1) >= 512;
+}
+
+function computeSelectionFromRect(rect) {
+  const lv = state.level;
+  const sel = state.selection;
+  const out = { blocks: [], items: [] };
+  if (!lv || !rect) return out;
+  const norm = { x1: Math.min(rect.x1, rect.x2), y1: Math.min(rect.y1, rect.y2), x2: Math.max(rect.x1, rect.x2), y2: Math.max(rect.y1, rect.y2) };
+  if (norm.x2 - norm.x1 < 1 || norm.y2 - norm.y1 < 1) return out;
+  if (sel.category === 'all' || sel.category === 'block') {
+    const c1 = Math.max(0, Math.floor(norm.x1 / CELL));
+    const c2 = Math.min(lv.cellsX - 1, Math.floor((norm.x2 - 1) / CELL));
+    const r1 = Math.max(0, Math.floor(norm.y1 / CELL));
+    const r2 = Math.min(lv.cellsY - 1, Math.floor((norm.y2 - 1) / CELL));
+    for (let cy = r1; cy <= r2; cy++) {
+      for (let cx = c1; cx <= c2; cx++) {
+        const id = lv.cell(cx, cy);
+        if (!id) continue;
+        if (rectHitMode(norm, cx * CELL, cy * CELL, cx * CELL + CELL, cy * CELL + CELL, sel.mode)) out.blocks.push({ cx, cy, id });
+      }
+    }
+  }
+  for (const it of lv.items) {
+    if (it.cat === 4) {
+      const ent = pipeEditorPos(it);
+      const hitEnt = rectHitMode(norm, ent.x, ent.y, ent.x + CELL, ent.y + CELL, sel.mode);
+      const hitExit = rectHitMode(norm, it.exitX, it.exitY, it.exitX + CELL, it.exitY + CELL, sel.mode);
+      if (hitEnt || hitExit) out.items.push({ item: it, ent: hitEnt, exit: hitExit });
+      continue;
+    }
+    if (it.cat < 0 || it.cat > 3) continue;
+    if (sel.category !== 'all' && sel.category !== ('cat' + it.cat)) continue;
+    const [ex, ey] = toEditor(it.cat, it.code, it.x, it.y);
+    if (rectHitMode(norm, ex, ey, ex + CELL, ey + CELL, sel.mode)) out.items.push({ item: it, ent: false, exit: false });
+  }
+  return out;
+}
+
+function pointInRect(px, py, x, y, w = CELL, h = CELL) {
+  return px >= x && px <= x + w && py >= y && py <= y + h;
+}
+
+function hitSelectionContent(world) {
+  const sel = state.selection;
+  if (!world) return false;
+  for (const b of sel.blocks) {
+    if (pointInRect(world.x, world.y, b.cx * CELL, b.cy * CELL)) return true;
+  }
+  for (const rec of sel.items) {
+    const it = rec.item;
+    if (it.cat === 4) {
+      const ent = pipeEditorPos(it);
+      if (rec.ent && pointInRect(world.x, world.y, ent.x, ent.y)) return true;
+      if (rec.exit && pointInRect(world.x, world.y, it.exitX, it.exitY)) return true;
+    } else {
+      const [ex, ey] = toEditor(it.cat, it.code, it.x, it.y);
+      if (pointInRect(world.x, world.y, ex, ey)) return true;
+    }
+  }
+  return false;
+}
+
+function cloneSelectionContent() {
+  return {
+    active: state.selection.active,
+    items: state.selection.items.map((r) => ({ item: r.item, ent: r.ent, exit: r.exit })),
+    blocks: state.selection.blocks.map((b) => ({ ...b })),
+  };
+}
+
+function snapshotItemStateForSelection(item) {
+  if (item.cat === 4) return { kind: 'pipe', item, state: pipeEditorState(item) };
+  return { kind: 'item', item, state: { x: item.x, y: item.y, extra: item.extra || '' } };
+}
+
+function applyItemStateForSelection(s) {
+  if (s.kind === 'pipe') {
+    applyPipeEditorState(s.item, s.state);
+    s.item.dirty = true;
+  } else {
+    s.item.x = s.state.x;
+    s.item.y = s.state.y;
+    s.item.extra = s.state.extra;
+    s.item.dirty = true;
+  }
+}
+
+function shiftedItemStateForSelection(item, rec, dx, dy) {
+  if (item.cat === 4) {
+    const cur = pipeEditorState(item);
+    const next = {
+      ...cur,
+      entX: cur.entX + (rec.ent ? dx : 0),
+      entY: cur.entY + (rec.ent ? dy : 0),
+      exitX: cur.exitX + (rec.exit ? dx : 0),
+      exitY: cur.exitY + (rec.exit ? dy : 0),
+    };
+    const storedY = pipeStoredY(next.entY, next.dirIn);
+    if (![next.entX, storedY, next.exitX, next.exitY].every((v) => Number.isInteger(v) && isValidCoordValue(v))) return null;
+    return { kind: 'pipe', item, state: next };
+  }
+  const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+  let nx = ex + dx;
+  let ny = ey + dy;
+  if (item.cat === 2 && item.code === 22) ny = 0;
+  if (!isValidCoordValue(nx) || !isValidCoordValue(ny)) return null;
+  const [sx, sy] = toStored(item.cat, item.code, nx, ny);
+  if (!isValidCoordValue(sx) || !isValidCoordValue(sy)) return null;
+  let extra = item.extra || '';
+  if (item.cat === 0 && (item.code === 40 || item.code === 41)) {
+    const v = readExtra(0, item.code, extra);
+    v.tailX += dx;
+    v.tailY += dy;
+    if (!isValidCoordValue(v.tailX) || !isValidCoordValue(v.tailY)) return null;
+    extra = writeExtra(0, item.code, v, extra);
+  }
+  if (item.cat === 2 && item.code === 32) {
+    const v = readExtra(2, 32, extra);
+    if (v.type === 2) {
+      v.areaEndX += dx;
+      v.areaEndY += dy;
+      if (!isValidCoordValue(v.areaEndX) || !isValidCoordValue(v.areaEndY)) return null;
+      extra = writeExtra(2, 32, v, extra);
+    }
+  }
+  if (item.cat === 2 && item.code === 34) {
+    const v = readExtra(2, 34, extra);
+    v.camEndX += dx;
+    v.camEndY += dy;
+    if (!isValidCoordValue(v.camEndX) || !isValidCoordValue(v.camEndY)) return null;
+    extra = writeExtra(2, 34, v, extra);
+  }
+  return { kind: 'item', item, state: { x: sx, y: sy, extra } };
+}
+
+function copySelection() {
+  if (!hasSelectionContent()) { toast(t('sel.copiedNone'), true); return; }
+  const sel = state.selection;
+  state.clipboard = {
+    blocks: sel.blocks.map((b) => ({ cx: b.cx, cy: b.cy, id: b.id })),
+    items: sel.items.map((rec) => {
+      const it = rec.item;
+      if (it.cat === 4) return { cat: 4, code: 1, ent: rec.ent, exit: rec.exit, pipe: { ...pipeEditorState(it) } };
+      return { cat: it.cat, code: it.code, ent: false, exit: false, x: it.x, y: it.y, extra: it.extra || '' };
+    }),
+  };
+  sel.copying = true;
+  sel.copyDrag = null;
+  updateSelectionUI();
+  requestRender();
+  toast(t('sel.copied', { blocks: state.clipboard.blocks.length, items: state.clipboard.items.length }));
+}
+
+function clampBlockOffset(blocks, dx, dy, lv) {
+  if (!blocks.length) return [dx, dy];
+  let minc = Infinity;
+  let maxc = -Infinity;
+  let minr = Infinity;
+  let maxr = -Infinity;
+  for (const b of blocks) {
+    minc = Math.min(minc, b.cx);
+    maxc = Math.max(maxc, b.cx);
+    minr = Math.min(minr, b.cy);
+    maxr = Math.max(maxr, b.cy);
+  }
+  return [Math.max(-minc, Math.min(lv.cellsX - 1 - maxc, dx)), Math.max(-minr, Math.min(lv.cellsY - 1 - maxr, dy))];
+}
+
+function planPaste(clip, dxCells, dyCells, createItems) {
+  const lv = state.level;
+  const [bdx, bdy] = clampBlockOffset(clip.blocks, dxCells, dyCells, lv);
+  const blocks = [];
+  const blockChanges = [];
+  for (const b of clip.blocks) {
+    const tx = b.cx + bdx;
+    const ty = b.cy + bdy;
+    if (tx < 0 || ty < 0 || tx >= lv.cellsX || ty >= lv.cellsY) continue;
+    blocks.push({ cx: tx, cy: ty, id: b.id });
+    const old = lv.cell(tx, ty);
+    if (old !== b.id) blockChanges.push({ cx: tx, cy: ty, old, new: b.id });
+  }
+  const items = [];
+  const newItems = [];
+  const previews = [];
+  let skipped = 0;
+  const offX = dxCells * CELL;
+  const offY = dyCells * CELL;
+  for (const snap of clip.items) {
+    if (snap.cat === 4) {
+      if (snap.exit && !snap.ent) { skipped++; continue; }
+      const cur = snap.pipe;
+      const next = {
+        ...cur,
+        entX: cur.entX + (snap.ent ? offX : 0),
+        entY: cur.entY + (snap.ent ? offY : 0),
+        exitX: cur.exitX + (snap.exit ? offX : 0),
+        exitY: cur.exitY + (snap.exit ? offY : 0),
+      };
+      const storedY = pipeStoredY(next.entY, next.dirIn);
+      if (![next.entX, storedY, next.exitX, next.exitY].every((v) => Number.isInteger(v) && isValidCoordValue(v))) { skipped++; continue; }
+      previews.push({ kind: 'pipe', ent: { x: next.entX, y: next.entY }, exit: { x: next.exitX, y: next.exitY }, entSel: snap.ent, exitSel: snap.exit });
+      if (createItems) {
+        const it = { cat: 4, code: null, x: 0, y: 0, exitX: 0, exitY: 0, dirIn: next.dirIn, dirOut: next.dirOut, extra: '', raw: '', dirty: true };
+        if (!applyPipeEditorState(it, next)) { skipped++; continue; }
+        newItems.push(it);
+        items.push({ item: it, ent: snap.ent, exit: snap.exit });
+      }
+      continue;
+    }
+    const [ex, ey] = toEditor(snap.cat, snap.code, snap.x, snap.y);
+    const nex = ex + offX;
+    const ney = ey + offY;
+    if (!isValidCoordValue(nex) || !isValidCoordValue(ney)) { skipped++; continue; }
+    const [sx, sy] = toStored(snap.cat, snap.code, nex, ney);
+    if (!isValidCoordValue(sx) || !isValidCoordValue(sy)) { skipped++; continue; }
+    let extra = snap.extra || '';
+    let ok = true;
+    if (snap.cat === 0 && (snap.code === 40 || snap.code === 41)) {
+      const v = readExtra(0, snap.code, extra);
+      v.tailX += offX;
+      v.tailY += offY;
+      if (!isValidCoordValue(v.tailX) || !isValidCoordValue(v.tailY)) ok = false;
+      else extra = writeExtra(0, snap.code, v, extra);
+    }
+    if (snap.cat === 2 && snap.code === 32) {
+      const v = readExtra(2, 32, extra);
+      if (v.type === 2) {
+        v.areaEndX += offX;
+        v.areaEndY += offY;
+        if (!isValidCoordValue(v.areaEndX) || !isValidCoordValue(v.areaEndY)) ok = false;
+        else extra = writeExtra(2, 32, v, extra);
+      }
+    }
+    if (snap.cat === 2 && snap.code === 34) {
+      const v = readExtra(2, 34, extra);
+      v.camEndX += offX;
+      v.camEndY += offY;
+      if (!isValidCoordValue(v.camEndX) || !isValidCoordValue(v.camEndY)) ok = false;
+      else extra = writeExtra(2, 34, v, extra);
+    }
+    if (!ok) { skipped++; continue; }
+    previews.push({ kind: 'item', cat: snap.cat, code: snap.code, x: nex, y: ney, extra });
+    if (createItems) {
+      const it = { cat: snap.cat, code: snap.code, x: sx, y: sy, extra, raw: '', dirty: true };
+      newItems.push(it);
+      items.push({ item: it, ent: false, exit: false });
+    }
+  }
+  return { blocks, blockChanges, items, newItems, previews, skipped, pid: bdx, pidy: bdy };
+}
+
+function applySelectionFromSnapshot(snap) {
+  const sel = state.selection;
+  sel.active = snap.active;
+  sel.items = snap.items.map((r) => ({ item: r.item, ent: r.ent, exit: r.exit }));
+  sel.blocks = snap.blocks.map((b) => ({ ...b }));
+  sel.copying = false;
+  sel.copyDrag = null;
+  sel.moveDrag = null;
+  sel.rect = null;
+  sel.rectDrag = false;
+  canvas.classList.remove('selection-moving', 'selection-copying', 'selection-rect');
+  updateSelectionUI();
+}
+
+function pasteClipboard(dxCells = 1, dyCells = 1) {
+  const lv = state.level;
+  if (!lv) return false;
+  if (!state.clipboard) { toast(t('sel.nothingPaste'), true); return false; }
+  const before = cloneSelectionContent();
+  const plan = planPaste(state.clipboard, dxCells, dyCells, true);
+  if (!plan.items.length && !plan.blocks.length) {
+    state.selection.copying = false;
+    updateSelectionUI();
+    toast(plan.skipped ? t('sel.pasteSkipped', { n: plan.skipped }) : t('sel.copiedNone'), true);
+    return false;
+  }
+  for (const ch of plan.blockChanges) lv.setCell(ch.cx, ch.cy, ch.new);
+  for (const it of plan.newItems) lv.addItem(it);
+  const after = {
+    active: true,
+    items: plan.items.map((r) => ({ item: r.item, ent: r.ent, exit: r.exit })),
+    blocks: plan.blocks.map((b) => ({ ...b })),
+  };
+  const restoreBlocks = () => { for (const ch of plan.blockChanges) lv.setCell(ch.cx, ch.cy, ch.old); };
+  const writeBlocks = () => { for (const ch of plan.blockChanges) lv.setCell(ch.cx, ch.cy, ch.new); };
+  pushCommand(t('cmd.pasteSelection'),
+    () => {
+      restoreBlocks();
+      for (const it of plan.newItems) { if (lv.items.includes(it)) lv.removeItem(it); if (state.selected === it) state.selected = null; }
+      applySelectionFromSnapshot(before);
+      afterMutation();
+      requestRender();
+    },
+    () => {
+      writeBlocks();
+      for (const it of plan.newItems) { if (!lv.items.includes(it)) lv.addItem(it); }
+      applySelectionFromSnapshot(after);
+      afterMutation();
+      requestRender();
+    });
+  state.selection.copying = false;
+  state.selection.copyDrag = null;
+  applySelectionFromSnapshot(after);
+  afterMutation();
+  requestRender();
+  toast(t('sel.pasted', { blocks: plan.blocks.length, items: plan.newItems.length }));
+  if (plan.skipped) toast(t('sel.pasteSkipped', { n: plan.skipped }), true);
+  return true;
+}
+
+function commitSelectionMove(drag) {
+  const lv = state.level;
+  const sel = state.selection;
+  const dxB = drag.dxBlocks || 0;
+  const dyB = drag.dyBlocks || 0;
+  const dxI = drag.dxInst || 0;
+  const dyI = drag.dyInst || 0;
+  if (!dxB && !dyB && !dxI && !dyI) { requestRender(); return; }
+  const oldItems = [];
+  const newItems = [];
+  for (const rec of sel.items) {
+    oldItems.push(snapshotItemStateForSelection(rec.item));
+    const next = shiftedItemStateForSelection(rec.item, rec, dxI, dyI);
+    if (!next) { toast(t('toast.coordRange', { min: COORD_MIN, max: COORD_MAX }), true); requestRender(); return; }
+    newItems.push(next);
+  }
+  const oldBlocks = sel.blocks.map((b) => ({ ...b }));
+  const newBlocks = oldBlocks.map((b) => ({ ...b, cx: b.cx + dxB, cy: b.cy + dyB }));
+  const affected = new Map();
+  for (const b of oldBlocks) affected.set(b.cx + ',' + b.cy, lv.cell(b.cx, b.cy));
+  for (const b of newBlocks) if (!affected.has(b.cx + ',' + b.cy)) affected.set(b.cx + ',' + b.cy, lv.cell(b.cx, b.cy));
+  const finalCells = new Map(affected);
+  for (const b of oldBlocks) {
+    const key = b.cx + ',' + b.cy;
+    if (affected.get(key) === b.id) finalCells.set(key, 0);
+  }
+  for (const b of newBlocks) finalCells.set(b.cx + ',' + b.cy, b.id);
+  const blockChanges = [];
+  for (const [key, val] of finalCells.entries()) {
+    const [cx, cy] = key.split(',').map(Number);
+    const oldVal = affected.get(key);
+    if (oldVal !== val) blockChanges.push({ cx, cy, old: oldVal, new: val });
+  }
+  const applyBlocks = (which) => { for (const ch of blockChanges) lv.setCell(ch.cx, ch.cy, which === 'old' ? ch.old : ch.new); };
+  const applyItems = (states) => { for (const s of states) applyItemStateForSelection(s); };
+  const setSelBlocks = (blocks) => { sel.blocks = blocks.map((b) => ({ ...b })); };
+  pushCommand(t('cmd.moveSelection'),
+    () => { applyBlocks('old'); applyItems(oldItems); setSelBlocks(oldBlocks); sel.copying = false; updateSelectionUI(); afterMutation(); requestRender(); },
+    () => { applyBlocks('new'); applyItems(newItems); setSelBlocks(newBlocks); sel.copying = false; updateSelectionUI(); afterMutation(); requestRender(); });
+  applyBlocks('new');
+  applyItems(newItems);
+  setSelBlocks(newBlocks);
+  sel.copying = false;
+  sel.copyDrag = null;
+  sel.moveDrag = null;
+  updateSelectionUI();
+  afterMutation();
+  requestRender();
+  toast(t('sel.moved', { bx: dxB, by: dyB, ix: dxI, iy: dyI }));
+}
+
+function deleteSelection() {
+  const lv = state.level;
+  const sel = state.selection;
+  if (!lv) return;
+  if (!hasSelectionContent()) { toast(t('sel.empty')); return; }
+  const before = cloneSelectionContent();
+  const items = sel.items.map((r) => r.item);
+  const itemInfos = items.map((it) => ({
+    item: it,
+    itemIndex: lv.items.indexOf(it),
+    entry: lv.tail.find((e) => e.kind === 'item' && e.item === it),
+  }));
+  for (const info of itemInfos) info.tailIndex = info.entry ? lv.tail.indexOf(info.entry) : -1;
+  const blocks = before.blocks.map((b) => ({ ...b, old: lv.cell(b.cx, b.cy) }));
+  const removeItemsAndBlocks = () => {
+    for (const it of items) { if (lv.items.includes(it)) lv.removeItem(it); if (state.selected === it) state.selected = null; }
+    for (const b of blocks) lv.setCell(b.cx, b.cy, 0);
+  };
+  removeItemsAndBlocks();
+  sel.items = [];
+  sel.blocks = [];
+  sel.copying = false;
+  sel.copyDrag = null;
+  updateSelectionUI();
+  const restore = () => {
+    for (const b of blocks) lv.setCell(b.cx, b.cy, b.old);
+    const sorted = [...itemInfos].sort((a, b) => a.itemIndex - b.itemIndex);
+    for (const info of sorted) {
+      const idx = info.itemIndex < 0 ? lv.items.length : Math.min(info.itemIndex, lv.items.length);
+      lv.items.splice(idx, 0, info.item);
+      if (info.entry) {
+        const ti = info.tailIndex < 0 ? lv.tail.length : Math.min(info.tailIndex, lv.tail.length);
+        lv.tail.splice(ti, 0, info.entry);
+      }
+    }
+    applySelectionFromSnapshot(before);
+  };
+  pushCommand(t('cmd.deleteSelection'),
+    () => { restore(); afterMutation(); requestRender(); },
+    () => {
+      removeItemsAndBlocks();
+      sel.items = [];
+      sel.blocks = [];
+      sel.copying = false;
+      sel.copyDrag = null;
+      updateSelectionUI();
+      afterMutation();
+      requestRender();
+    });
+  afterMutation();
+  requestRender();
+  toast(t('sel.deleted', { blocks: blocks.length, items: items.length }));
+}
+
+function selectionPointerDown(e, cx, cy) {
+  const world = state.mouseWorld;
+  if (!world) return;
+  const sel = state.selection;
+  if (sel.copying && state.clipboard && hitSelectionContent(world)) {
+    sel.copyDrag = { startWorld: { ...world }, dxCells: 1, dyCells: 1 };
+    canvas.classList.add('selection-copying');
+    requestRender();
+    return;
+  }
+  if (hasSelectionContent() && hitSelectionContent(world)) {
+    sel.moveDrag = { startWorld: { ...world }, dxBlocks: 0, dyBlocks: 0, dxInst: 0, dyInst: 0 };
+    canvas.classList.add('selection-moving');
+    requestRender();
+    return;
+  }
+  sel.copying = false;
+  sel.copyDrag = null;
+  sel.moveDrag = null;
+  sel.rect = { x1: world.x, y1: world.y, x2: world.x, y2: world.y };
+  sel.rectDrag = true;
+  canvas.classList.add('selection-rect');
+  requestRender();
+}
+
+function selectionPointerMove(e) {
+  const lv = state.level;
+  const sel = state.selection;
+  const world = screenToWorld(e.clientX, e.clientY);
+  state.mouseWorld = { x: world.x, y: world.y };
+  const c = cellAt(world.x, world.y);
+  if (c.cx !== state.hover.cx || c.cy !== state.hover.cy) {
+    state.hover = { cx: c.cx, cy: c.cy };
+    updateStatus();
+  }
+  if (sel.copyDrag) {
+    sel.copyDrag.dxCells = 1 + Math.floor((world.x - sel.copyDrag.startWorld.x + 0.01) / CELL);
+    sel.copyDrag.dyCells = 1 + Math.floor((world.y - sel.copyDrag.startWorld.y + 0.01) / CELL);
+    requestRender();
+    return;
+  }
+  if (sel.moveDrag) {
+    const mv = sel.moveDrag;
+    if (sel.blocks.length && lv) {
+      let minc = Infinity;
+      let maxc = -Infinity;
+      let minr = Infinity;
+      let maxr = -Infinity;
+      for (const b of sel.blocks) {
+        minc = Math.min(minc, b.cx);
+        maxc = Math.max(maxc, b.cx);
+        minr = Math.min(minr, b.cy);
+        maxr = Math.max(maxr, b.cy);
+      }
+      const rawx = Math.floor((world.x - mv.startWorld.x + 0.01) / CELL);
+      const rawy = Math.floor((world.y - mv.startWorld.y + 0.01) / CELL);
+      mv.dxBlocks = Math.max(-minc, Math.min(lv.cellsX - 1 - maxc, rawx));
+      mv.dyBlocks = Math.max(-minr, Math.min(lv.cellsY - 1 - maxr, rawy));
+    } else {
+      mv.dxBlocks = 0;
+      mv.dyBlocks = 0;
+    }
+    mv.dxInst = Math.floor((world.x - mv.startWorld.x + 0.01) / 16) * 16;
+    mv.dyInst = Math.floor((world.y - mv.startWorld.y + 0.01) / 16) * 16;
+    requestRender();
+    return;
+  }
+  if (sel.rectDrag && sel.rect) {
+    sel.rect.x2 = world.x;
+    sel.rect.y2 = world.y;
+    requestRender();
+    return;
+  }
+}
+
+function selectionPointerUp(e) {
+  const sel = state.selection;
+  const isUp = !!e && e.type === 'pointerup';
+  if (sel.copyDrag) {
+    const d = sel.copyDrag;
+    sel.copyDrag = null;
+    sel.copying = false;
+    canvas.classList.remove('selection-copying');
+    if (isUp) pasteClipboard(d.dxCells, d.dyCells);
+    else { updateSelectionUI(); requestRender(); }
+    return;
+  }
+  if (sel.moveDrag) {
+    const d = sel.moveDrag;
+    sel.moveDrag = null;
+    canvas.classList.remove('selection-moving');
+    if (isUp) commitSelectionMove(d);
+    else { updateSelectionUI(); requestRender(); }
+    return;
+  }
+  if (sel.rectDrag) {
+    const r = sel.rect;
+    sel.rect = null;
+    sel.rectDrag = false;
+    canvas.classList.remove('selection-rect');
+    if (isUp && r) {
+      const norm = { x1: Math.min(r.x1, r.x2), y1: Math.min(r.y1, r.y2), x2: Math.max(r.x1, r.x2), y2: Math.max(r.y1, r.y2) };
+      sel.lastRect = norm;
+      const res = computeSelectionFromRect(norm);
+      sel.blocks = res.blocks;
+      sel.items = res.items;
+      if (!hasSelectionContent()) toast(t('sel.empty'));
+      updateSelectionUI();
+    }
+    requestRender();
+  }
+}
+
+function drawSelectionOverlay(lv) {
+  const sel = state.selection;
+  if (!sel.active) return;
+  const scale = state.view.scale;
+  const accent = canvasColors().accent;
+  const mv = sel.moveDrag;
+  const dxB = mv ? mv.dxBlocks : 0;
+  const dyB = mv ? mv.dyBlocks : 0;
+  const dxI = mv ? mv.dxInst : 0;
+  const dyI = mv ? mv.dyInst : 0;
+  const drawBox = (x, y, color) => {
+    ctx.save();
+    ctx.fillStyle = 'rgba(91,212,122,.18)';
+    ctx.fillRect(x, y, CELL, CELL);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2 / scale;
+    ctx.setLineDash([5 / scale, 3 / scale]);
+    ctx.strokeRect(x + 1, y + 1, CELL - 2, CELL - 2);
+    ctx.restore();
+  };
+  for (const b of sel.blocks) drawBox((b.cx + dxB) * CELL, (b.cy + dyB) * CELL, accent);
+  for (const rec of sel.items) {
+    const it = rec.item;
+    if (it.cat === 4) {
+      const ent = pipeEditorPos(it);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,.35)';
+      ctx.lineWidth = 1 / scale;
+      ctx.setLineDash([4 / scale, 4 / scale]);
+      ctx.beginPath();
+      ctx.moveTo(ent.x + 16, ent.y + 16);
+      ctx.lineTo(it.exitX + 16, it.exitY + 16);
+      ctx.stroke();
+      ctx.restore();
+      if (rec.ent) drawBox(ent.x + dxI, ent.y + dyI, '#5bd47a');
+      if (rec.exit) drawBox(it.exitX + dxI, it.exitY + dyI, '#5bb8ff');
+    } else {
+      const [ex, ey] = toEditor(it.cat, it.code, it.x, it.y);
+      drawBox(ex + dxI, ey + dyI, accent);
+    }
+  }
+  if (sel.rect) {
+    const x = Math.min(sel.rect.x1, sel.rect.x2);
+    const y = Math.min(sel.rect.y1, sel.rect.y2);
+    const w = Math.abs(sel.rect.x2 - sel.rect.x1);
+    const h = Math.abs(sel.rect.y2 - sel.rect.y1);
+    ctx.save();
+    ctx.fillStyle = 'rgba(91,212,122,.12)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.5 / scale;
+    ctx.setLineDash([5 / scale, 3 / scale]);
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+  }
+  if (sel.copyDrag && state.clipboard && lv) {
+    const plan = planPaste(state.clipboard, sel.copyDrag.dxCells, sel.copyDrag.dyCells, false);
+    for (const b of plan.blocks) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(91,212,122,.22)';
+      ctx.fillRect(b.cx * CELL, b.cy * CELL, CELL, CELL);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2 / scale;
+      ctx.setLineDash([5 / scale, 3 / scale]);
+      ctx.strokeRect(b.cx * CELL + 1, b.cy * CELL + 1, CELL - 2, CELL - 2);
+      ctx.restore();
+    }
+    for (const p of plan.previews) {
+      if (p.kind === 'pipe') {
+        drawBox(p.ent.x, p.ent.y, '#5bd47a');
+        drawBox(p.exit.x, p.exit.y, '#5bb8ff');
+      } else {
+        ctx.save();
+        ctx.fillStyle = 'rgba(91,212,122,.2)';
+        ctx.fillRect(p.x, p.y, CELL, CELL);
+        ctx.restore();
+        const pseudo = { cat: p.cat, code: p.code, x: 0, y: 0, extra: p.extra || '' };
+        drawObjectIcon(pseudo, p.x, p.y, 0.75);
+        ctx.save();
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 2 / scale;
+        ctx.setLineDash([5 / scale, 3 / scale]);
+        ctx.strokeRect(p.x + 1, p.y + 1, CELL - 2, CELL - 2);
+        ctx.restore();
+      }
+    }
+  }
+}
+
 function loop(now) {
   const tNow = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
   if (state.accurate) updateAccurateHold(tNow);
@@ -4939,6 +7193,10 @@ function placeObject(cat, code, cx, cy, opts = {}) {
     if (!opts.quiet) toast(t('toast.sealerTopOnly'), true);
     return null;
   }
+  if (cat === 0 && code === 35 && cy === 0) {
+    if (!opts.quiet) toast(t('toast.jumpturtleTopRow'), true);
+    return null;
+  }
   const editorX = cx * CELL;
   const editorY = cy * CELL;
   const [sx, sy] = toStored(cat, code, editorX, editorY);
@@ -5005,6 +7263,10 @@ function pickAt(cx, cy) {
       return;
     }
     state.tool = { kind: 'object', cat: it.cat, code: it.code };
+    if (it.cat === 1 && it.code === 42) {
+      const b = readExtra(1, 42, it.extra).block;
+      state.toolVariant['1-42'] = { ...(state.toolVariant['1-42'] || {}), block: isValidImitatorBlock(b) ? b : 1 };
+    }
     markToolSelected();
     if (it.cat === 2 && (it.code === 18 || it.code === 22 || it.code === 31) && !state.showSolid) setShowSolid(true);
     renderPalette();
@@ -5014,6 +7276,12 @@ function pickAt(cx, cy) {
   }
   const id = state.level.cell(cx, cy);
   if (id > 0) {
+    if (isImitatorMode()) {
+      setImitatorBlock(id);
+      updateStatus(t('imitator.picked', { id }));
+      closeDrawersOnMobile();
+      return;
+    }
     state.tool = { kind: 'block', id };
     markToolSelected();
     state.page = pageOfBlock(id);
@@ -5370,9 +7638,15 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (e.button === 0) {
     state.pointerDown = true;
+    if (state.selection.active) { selectionPointerDown(e, cx, cy); return; }
     if (e.altKey) { pickAt(cx, cy); return; }
+    if (state.eHeld && beginItemDrag(e, cx, cy)) return;
     const readyNow = (typeof performance !== 'undefined' ? performance.now() : Date.now());
     if (state.toolReadyAt && readyNow < state.toolReadyAt) return;
+    if (state.tool.kind === 'block') {
+      const apCheck = currentAutopairCheck();
+      if (apCheck && state.autopairChoice > 0 && applyAutopairAt(cx, cy)) return;
+    }
     if (state.tool.kind === 'pipe') {
       if (state.accurate) endAccurateMove();
       handlePipeLeftClick(cx, cy);
@@ -5386,6 +7660,11 @@ canvas.addEventListener('pointerdown', (e) => {
     if (state.tool.kind === 'object') {
       const tcat = state.tool.cat;
       const tcode = state.tool.code;
+      if (tcat === 0 && tcode === 49) {
+        if (state.accurate) endAccurateMove();
+        handleFlameLeftClick(cx, cy);
+        return;
+      }
       const regionKind = tcat === 2 && tcode === 34 ? 'camera'
         : (tcat === 2 && tcode === 32 && state.fluidPlace.type === 2) ? 'fluid'
           : (tcat === 0 && (tcode === 40 || tcode === 41)) ? 'fish' : null;
@@ -5459,6 +7738,8 @@ canvas.addEventListener('pointermove', (e) => {
   }
   if (state.pinch) return;
   if (e.pointerType === 'touch' && state.touchGestureSuppressed) return;
+  if (state.selection.active) { selectionPointerMove(e); return; }
+  if (state.itemDrag) { updateItemDrag(e); return; }
   if (state.panning) {
     if (state.middleClick && Math.hypot(e.clientX - state.middleClick.x, e.clientY - state.middleClick.y) > 3) {
       state.middleClick.moved = true;
@@ -5473,10 +7754,15 @@ canvas.addEventListener('pointermove', (e) => {
   const { cx, cy } = cellAt(world.x, world.y);
   state.mouseWorld = { x: world.x, y: world.y };
   if (state.tool && state.tool.kind === 'pipe') requestRender();
+  if (state.tool && state.tool.kind === 'object' && state.tool.cat === 0 && state.tool.code === 49) requestRender();
   if (cx !== state.hover.cx || cy !== state.hover.cy) {
     state.hover = { cx, cy };
     updateStatus();
     requestRender();
+  }
+  if (!state.itemDrag) {
+    const over = state.eHeld && itemsInCell(cx, cy).some(isEDragItem);
+    canvas.classList.toggle('grab', !!over);
   }
   if (state.regionDrag) {
     const lv = state.level;
@@ -5524,6 +7810,17 @@ function endPointer(e) {
     state.pointerDown = false;
   }
   if (state.pinch) return;
+  if (state.selection.active && e && (e.type === 'pointerup' || e.type === 'pointercancel')) {
+    selectionPointerUp(e);
+    return;
+  }
+  if (state.itemDrag) {
+    state.middleClick = null;
+    state.panning = null;
+    canvas.classList.remove('panning');
+    finishItemDrag(e);
+    return;
+  }
   const middleClick = e && e.type === 'pointerup' && state.middleClick && !state.middleClick.moved && state.panning;
   state.middleClick = null;
   if (state.panning) {
@@ -5593,6 +7890,7 @@ canvas.addEventListener('wheel', (e) => {
 
 canvas.addEventListener('dblclick', (e) => {
   if (!state.level) return;
+  if (state.selection.active) return;
   const world = screenToWorld(e.clientX, e.clientY);
   const { cx, cy } = cellAt(world.x, world.y);
   const list = itemsInCell(cx, cy);
@@ -5622,6 +7920,14 @@ $('#btn-fit').onclick = fitView;
 $('#chk-grid').onchange = (e) => { state.showGrid = e.target.checked; requestRender(); };
 $('#chk-icons').onchange = (e) => { state.showIcons = e.target.checked; requestRender(); };
 $('#chk-solid').onchange = (e) => setShowSolid(e.target.checked);
+$('#btn-select').onclick = toggleSelectionMode;
+$('#btn-imitator').onclick = toggleImitatorMode;
+$('#btn-autopair').onclick = toggleAutopair;
+$('#imitator-block-input').onchange = (e) => setImitatorBlock(e.target.value);
+$('#sel-copy').onclick = () => copySelection();
+$('#sel-paste').onclick = () => pasteClipboard(1, 1);
+$('#sel-mode').onclick = () => cycleSelectionModeType();
+$('#sel-exit').onclick = () => exitSelectionMode();
 $('#btn-eraser').onclick = toggleEraser;
 $('#m-eraser').onclick = toggleEraser;
 $('#btn-palette').onclick = () => toggleSidebar('left');
@@ -5720,6 +8026,9 @@ function initSidebarPrefs() {
 
 function onLangChange() {
   updateDocumentTitle();
+  updateSelectionUI();
+  updateDeleteModeUI();
+  updateImitatorUI();
   updateThemeButton();
   buildLevelPane();
   buildEditorPane();
@@ -5765,8 +8074,9 @@ stage.addEventListener('drop', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  if (state.keyCapture) { handleKeyCapture(e); return; }
   if (state.modalOpen) {
-    if ((e.key || '').toLowerCase() === 'f8' && state.bgmAudio) { e.preventDefault(); toggleBgmPreviewPause(); }
+    if (matchesKey(e, 'bgmToggle') && state.bgmAudio) { e.preventDefault(); toggleBgmPreviewPause(); }
     return;
   }
   const tag = (e.target.tagName || '').toLowerCase();
@@ -5774,49 +8084,102 @@ window.addEventListener('keydown', (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
   const key = (e.key || '').toLowerCase();
 
-  if (ctrl && key === 'z') {
+  if (matchesKey(e, 'undo')) {
     // 文本框里保留原生撤销；数字框/下拉/按钮等仍交给编辑器撤销
     if (tag === 'textarea' || (tag === 'input' && (e.target.type === 'text' || e.target.type === 'search'))) return;
     e.preventDefault();
     if (state.waterSession) finishWaterSession();
-    if (e.shiftKey) redo(); else undo();
+    undo();
     return;
   }
-  if (ctrl && key === 'y') {
+  if (matchesKey(e, 'redo')) {
     if (inField) return;
     e.preventDefault();
     redo();
     return;
   }
-  if (ctrl && key === 's') {
+  if (matchesKey(e, 'save')) {
     e.preventDefault();
     if (state.waterSession) finishWaterSession();
-    if (e.shiftKey) saveLevel(state.compressSave ? 'gzip' : 'smwl-plain', { saveAs: true });
-    else saveCurrent();
+    saveCurrent();
     return;
   }
-  if (key === 'f8' && state.bgmAudio) {
+  if (matchesKey(e, 'saveAs')) {
+    e.preventDefault();
+    if (state.waterSession) finishWaterSession();
+    saveLevel(state.compressSave ? 'gzip' : 'smwl-plain', { saveAs: true });
+    return;
+  }
+  if (matchesKey(e, 'open')) {
+    e.preventDefault();
+    requestOpenLevel();
+    return;
+  }
+  if (matchesKey(e, 'bgmToggle') && state.bgmAudio) {
     e.preventDefault();
     toggleBgmPreviewPause();
     return;
   }
+  if (matchesKey(e, 'autopair')) {
+    e.preventDefault();
+    if (!e.repeat) toggleAutopair();
+    return;
+  }
   if (inField) return;
-  if (key === 'f10') {
+  if (matchesKey(e, 'copy')) {
+    if (state.selection.active) {
+      e.preventDefault();
+      copySelection();
+      return;
+    }
+  }
+  if (matchesKey(e, 'paste')) {
+    if (state.selection.active && state.clipboard) {
+      e.preventDefault();
+      pasteClipboard(1, 1);
+      return;
+    }
+  }
+  if (matchesKey(e, 'selectMode')) {
+    e.preventDefault();
+    toggleSelectionMode();
+    return;
+  }
+  if (matchesKey(e, 'cycleSelection')) {
+    if (state.selection.active) {
+      e.preventDefault();
+      cycleSelectionModeType();
+      return;
+    }
+  }
+  if (matchesKey(e, 'deleteMode') && state.selection.active) {
+    e.preventDefault();
+    if (!e.repeat) deleteSelection();
+    return;
+  }
+  if (matchesKey(e, 'waterLevel')) {
     e.preventDefault();
     openWaterDialog();
     return;
   }
-  if (e.key === 'Delete') {
+  if (matchesKey(e, 'deleteMode')) {
     e.preventDefault();
     if (!e.repeat) requestToggleDeleteMode();
     return;
   }
-  if (e.key === 'Backspace' && state.selected) {
-    e.preventDefault();
-    deleteItem(state.selected);
-    return;
+  if (matchesKey(e, 'deleteSelected')) {
+    if (state.selection.active) {
+      e.preventDefault();
+      if (!e.repeat) deleteSelection();
+      return;
+    }
+    if (state.selected) {
+      e.preventDefault();
+      deleteItem(state.selected);
+      return;
+    }
   }
-  if (!ctrl && key === 'z') {
+  if (matchesKey(e, 'accurateMove')) {
     if (!e.repeat) beginAccurateMove();
     return;
   }
@@ -5856,26 +8219,55 @@ window.addEventListener('keydown', (e) => {
     applyScrollStep();
     return;
   }
-  if (e.key === 'PageUp' || e.key === 'PageDown') {
+  if (matchesKey(e, 'cpPrev')) {
     e.preventDefault();
-    if (!e.repeat) jumpCheckpoint(e.key === 'PageUp' ? -1 : 1);
+    if (!e.repeat) jumpCheckpoint(-1);
     return;
   }
-  if (!ctrl && !e.altKey && key === 'q') {
+  if (matchesKey(e, 'cpNext')) {
+    e.preventDefault();
+    if (!e.repeat) jumpCheckpoint(1);
+    return;
+  }
+  if (matchesKey(e, 'dragPick')) {
+    state.eHeld = true;
+    requestRender();
+    return;
+  }
+  if (matchesKey(e, 'submenu')) {
+    const sel = state.selected;
+    const tool = state.tool;
+    const isTool = (cat, code) => tool && tool.kind === 'object' && tool.cat === cat && tool.code === code;
+    if (sel && sel.cat === 0 && sel.code === 35) { openJumpHeightDialog(); return; }
+    if (sel && sel.cat === 2 && sel.code === 23) { openAutoscrollDialog(); return; }
+    if (sel && sel.cat === 2 && sel.code === 33) { openSceneControlDialog(sel); return; }
+    if (isTool(0, 35)) { openJumpHeightDialog(); return; }
+    if (isTool(2, 23)) { openAutoscrollDialog(); return; }
     toggleAutosolid();
     return;
   }
   if (e.code === 'Space') { state.spaceDown = true; canvas.classList.add('pan'); }
   if (e.key === 'Escape') {
     if (state.regionDrag) { cancelRegionDrag(); return; }
+    if (state.flameWizard) { cancelFlameWizard(); return; }
     if (state.pipeWizard) { cancelPipeWizard(); return; }
+    if (state.selection.active) {
+      if (state.selection.copying || state.selection.copyDrag || state.selection.moveDrag || state.selection.rectDrag) cancelSelectionDrags();
+      else exitSelectionMode();
+      return;
+    }
     closeDrawers(); state.selected = null; buildItemPane(); requestRender();
   }
-  if (key === 'g') { state.showGrid = !state.showGrid; $('#chk-grid').checked = state.showGrid; requestRender(); }
-  if (key === 'f6') { e.preventDefault(); toggleDrawBackground(); }
-  if (key === 'f7') { e.preventDefault(); openResizeDialog(); }
+  if (matchesKey(e, 'grid')) { state.showGrid = !state.showGrid; $('#chk-grid').checked = state.showGrid; requestRender(); }
+  if (matchesKey(e, 'toggleBackground')) { e.preventDefault(); toggleDrawBackground(); }
+  if (matchesKey(e, 'resize')) { e.preventDefault(); openResizeDialog(); }
 });
 window.addEventListener('keyup', (e) => {
+  if (matchesKey(e, 'dragPick')) {
+    state.eHeld = false;
+    canvas.classList.remove('grab');
+    return;
+  }
   if (state.waterKeys.has(e.code)) {
     state.waterKeys.delete(e.code);
     if (state.waterKeys.size === 0) finishWaterSession();
@@ -5887,7 +8279,7 @@ window.addEventListener('keyup', (e) => {
     e.preventDefault();
     return;
   }
-  if (e.key && e.key.toLowerCase() === 'z' && state.accurate) {
+  if (state.accurate && matchesKey(e, 'accurateMove')) {
     endAccurateMove();
     return;
   }
@@ -5911,6 +8303,9 @@ window.addEventListener('blur', () => {
   if (state.waterSession) finishWaterSession();
   state.waterKeys.clear();
   state.middleClick = null;
+  state.eHeld = false;
+  cancelItemDrag();
+  canvas.classList.remove('grab');
   state.spaceDown = false;
   canvas.classList.remove('pan');
   cancelPendingClick();
@@ -5943,6 +8338,9 @@ loadShowCodePref();
 applyStatic(document);
 initSidebarPrefs();
 updateDocumentTitle();
+updateSelectionUI();
+updateDeleteModeUI();
+updateImitatorUI();
 updateThemeButton();
 buildLevelPane();
 buildEditorPane();

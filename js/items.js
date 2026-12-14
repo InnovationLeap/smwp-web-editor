@@ -182,6 +182,12 @@ export function extraFields(cat, code) {
         { key: 'radius', label: '半径', start: 0, len: 3, type: 'num' },
         { key: 'startAngle', label: '起始角度', start: 3, len: 3, type: 'num' },
         { key: 'radarSpeed', label: '速度', start: 6, len: 3, type: 'num' },
+        {
+          key: 'isPetal', label: '花瓣探照灯（0：否；1：是）', start: 9, len: 1, type: 'num',
+          options: [{ value: 0, labelKey: 'xf.optNo' }, { value: 1, labelKey: 'xf.optYes' }],
+        },
+        { key: 'maxRadius', label: '花瓣最大半径', start: 10, len: 3, type: 'num' },
+        { key: 'radiusSpeed', label: '花瓣半径变化速度（-99..99，负值反向）', start: 13, len: 3, type: 'num', signed: true },
       ];
     }
     if (code === 39) {
@@ -212,8 +218,17 @@ export function extraFields(cat, code) {
     }
     if (code === 49) {
       return [
-        { key: 'dir', label: '方向 0上/1下/2左/3右', start: 0, len: 1, type: 'num' },
-        { key: 'cycle', label: '相位', start: 1, len: 1, type: 'num' },
+        {
+          key: 'dir', label: '方向', start: 0, len: 1, type: 'num',
+          options: [
+            { value: 0, labelKey: 'xf.fgunDir0' }, { value: 1, labelKey: 'xf.fgunDir1' },
+            { value: 2, labelKey: 'xf.fgunDir2' }, { value: 3, labelKey: 'xf.fgunDir3' },
+          ],
+        },
+        {
+          key: 'cycle', label: '相位', start: 1, len: 1, type: 'num',
+          options: [{ value: 0, labelKey: 'xf.phase0' }, { value: 1, labelKey: 'xf.phase1' }],
+        },
       ];
     }
   }
@@ -225,18 +240,45 @@ export function extraFields(cat, code) {
     if (code === 23) {
       return [
         { key: 'speed', label: '滚屏速度（单位：0.01像素）', start: 0, len: 3, type: 'num' },
-        { key: 'halfOpen', label: '半开放式强制卷轴（0：普通；1：半开放）', start: 3, len: 1, type: 'num' },
+        {
+          key: 'halfOpen', label: '半开放式强制卷轴', start: 3, len: 1, type: 'num',
+          options: [{ value: 0, labelKey: 'xf.halfOpen0' }, { value: 1, labelKey: 'xf.halfOpen1' }],
+        },
       ];
     }
     if (code === 25) {
+      const types = ['掉落', '横向移动 1px', '横向移动 2px', '横向移动 3px', '向下移动', '向上移动'];
+      const styles = [
+        '红长桥', '红短桥', '云桥', '黄长桥', '黄短桥', '蓝长桥', '蓝短桥', '绿长桥', '绿短桥',
+        '白长桥', '白短桥', '灰长桥', '灰短桥', '紫长桥', '紫短桥', '城堡长桥', '城堡短桥（带点）',
+        '橙色城堡长桥', '橙色城堡短桥（带点）',
+      ];
       return [
-        { key: 'bridgeType', label: '运输桥类型', start: 0, len: 3, type: 'num' },
-        { key: 'bridgeStyle', label: '运输桥样式', start: 3, len: 3, type: 'num' },
+        {
+          key: 'bridgeType', label: '运输桥类型', start: 0, len: 3, type: 'num',
+          options: types.map((name, i) => ({ value: i, labelKey: 'xf.bridgeType' + i, fallback: name })),
+        },
+        {
+          key: 'bridgeStyle', label: '运输桥样式', start: 3, len: 3, type: 'num',
+          options: styles.map((name, i) => ({ value: i, labelKey: 'xf.bridgeStyle' + i, fallback: name })),
+        },
       ];
     }
     if (code === 26) return [{ key: 'text', label: '信息砖文本内容', start: 0, len: Infinity, type: 'text' }];
-    if (code >= 27 && code <= 29) return [{ key: 'color', label: '颜色（0：红；1：黄；2：绿；3：青；4：蓝；5：紫；6：黑；7：白）', start: 0, len: 1, type: 'num' }];
-    if (code === 31) return [{ key: 'solidType', label: '类型（0：半格实心；1：单向实心；2：浮桥实心）', start: 0, len: 1, type: 'num' }];
+    if (code >= 27 && code <= 29) {
+      return [{
+        key: 'color', label: '颜色', start: 0, len: 1, type: 'num',
+        options: ['红', '黄', '绿', '青', '蓝', '紫', '黑', '白'].map((name, i) => ({ value: i, labelKey: 'xf.color' + i, fallback: name })),
+      }];
+    }
+    if (code === 31) {
+      return [{
+        key: 'solidType', label: '类型', start: 0, len: 1, type: 'num',
+        options: [
+          { value: 0, labelKey: 'xf.solidType0' }, { value: 1, labelKey: 'xf.solidType1' }, { value: 2, labelKey: 'xf.solidType2' },
+        ],
+      }];
+    }
     if (code === 32) {
       return [
         { key: 'target', label: '目标高度', start: 0, len: 4, type: 'coord' },
@@ -255,13 +297,27 @@ export function extraFields(cat, code) {
     }
     if (code === 33) {
       return [
-        { key: 'bgmChange', label: '是否更改BGM（0：否；1：是）', start: 0, len: 1, type: 'num' },
+        {
+          key: 'bgmChange', label: '是否更改BGM', start: 0, len: 1, type: 'num',
+          options: [{ value: 0, labelKey: 'xf.optNo' }, { value: 1, labelKey: 'xf.optYes' }],
+        },
         { key: 'bgmId', label: 'BGM编号', start: 1, len: 3, type: 'num' },
-        { key: 'bgpChange', label: '是否更改BGP（0：否；1：是）', start: 4, len: 1, type: 'num' },
+        {
+          key: 'bgpChange', label: '是否更改BGP', start: 4, len: 1, type: 'num',
+          options: [{ value: 0, labelKey: 'xf.optNo' }, { value: 1, labelKey: 'xf.optYes' }],
+        },
         { key: 'bgpId', label: 'BGP编号', start: 5, len: 2, type: 'num' },
-        { key: 'linked', label: '是否与镜头控制元件/库巴相连（0：否；1：是）', start: 7, len: 1, type: 'num' },
+        {
+          key: 'linked', label: '联动对象（0：无；1：镜头控制；2：库巴）', start: 7, len: 1, type: 'num',
+          options: [
+            { value: 0, labelKey: 'xf.linked0' }, { value: 1, labelKey: 'xf.linked1' }, { value: 2, labelKey: 'xf.linked2' },
+          ],
+        },
         { key: 'waterHeight', label: '水位高度（-064为不更改）', start: 8, len: 4, type: 'coord' },
-        { key: 'weatherChange', label: '是否更改Weather（0：否；1：是）', start: 12, len: 1, type: 'num' },
+        {
+          key: 'weatherChange', label: '是否更改Weather', start: 12, len: 1, type: 'num',
+          options: [{ value: 0, labelKey: 'xf.optNo' }, { value: 1, labelKey: 'xf.optYes' }],
+        },
         { key: 'rainy', label: '天气等级（雨）', start: 13, len: 1, type: 'num' },
         { key: 'fallingstars', label: '天气等级（流星）', start: 14, len: 1, type: 'num' },
         { key: 'snowy', label: '天气等级（雪）', start: 15, len: 1, type: 'num' },
@@ -301,12 +357,24 @@ export function writeExtra(cat, code, values, oldExtra = '') {
   for (const f of fields) {
     maxEnd = Math.max(maxEnd, f.start + f.len);
     const v = values[f.key];
-    const text = f.type === 'coord' ? encodeCoord(v) : String(Math.max(0, Math.trunc(v))).padStart(f.len, '0');
+    let text;
+    if (f.type === 'coord') {
+      text = encodeCoord(v);
+    } else if (f.signed) {
+      const n = Math.trunc(Number(v) || 0);
+      const abs = String(Math.min(10 ** (f.len - 1) - 1, Math.abs(n))).padStart(f.len - 1, '0');
+      text = (n < 0 ? '-' : '') + abs;
+    } else {
+      text = String(Math.max(0, Math.trunc(v))).padStart(f.len, '0');
+    }
     for (let i = 0; i < f.len; i++) chars[f.start + i] = text[i] ?? '0';
   }
   while (chars.length < maxEnd) chars.push('0');
   // 尾部可能是原样保留的额外参数，trim 掉多余的 0 会破坏语义，这里保持长度
-  return chars.join('');
+  let out = chars.join('');
+  // 非花瓣探照灯只保留 9 位基础载荷（与 GM8 Save_Script_Enemy 对齐）
+  if (cat === 0 && code === 20 && !Number(values.isPetal)) out = out.slice(0, 9);
+  return out;
 }
 
 /** 该物件是否支持结构化参数编辑 */

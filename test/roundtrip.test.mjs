@@ -9,10 +9,16 @@ import {
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, toEditor, toStored, paletteCodes, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
+import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
+import { AUTOPAIR_GROUPS, AUTOPAIR_CHECKS, autopairCheckFor, autopairChoiceValid, autopairPlan } from '../js/autopair.js';
+import { lightBitForItem, normalizeLightString, toggleLightBitInString, countLitBits, EXTRA_LIGHT_BITS } from '../js/lighting.js';
+import {
+  KEY_ACTIONS, makeDefaultBindings, eventToBinding, bindingLabel, findBindingConflict,
+  reservedReason, normalizeBindings, listBindingConflicts,
+} from '../js/keyconfig.js';
 
 const HERE = import.meta.dirname;
 const FIXTURES = path.join(HERE, 'fixtures');
@@ -626,3 +632,190 @@ test('SET-06 ObjOffset 开关：NO 模式不套用偏移表，YES 恢复默认�
 function toToStoredIdentity() {
   return toStored(0, 1, 320, 160);
 }
+
+test('PARAM-17 探照灯：花瓣载荷 16 位、非花瓣规范 9 位、负半径速度与多灯盘同坐标拆行', () => {
+  const base = writeExtra(0, 20, { radius: 96, startAngle: 45, radarSpeed: 2, isPetal: 0 }, '');
+  assert.equal(base, '096045002');
+  const petal = writeExtra(0, 20, { radius: 96, startAngle: 45, radarSpeed: 2, isPetal: 1, maxRadius: 200, radiusSpeed: -5 }, base);
+  assert.equal(petal.length, 16);
+  const pv = readExtra(0, 20, petal);
+  assert.equal(pv.isPetal, 1);
+  assert.equal(pv.maxRadius, 200);
+  assert.equal(pv.radiusSpeed, -5);
+  assert.equal(writeExtra(0, 20, pv, petal), petal);
+  const back = writeExtra(0, 20, { ...pv, isPetal: 0 }, petal);
+  assert.equal(back.length, 9);
+  assert.equal(back, '096045002');
+  const fields = extraFields(0, 20);
+  assert.equal(fields.find((f) => f.key === 'isPetal').options.length, 2);
+  assert.equal(fields.find((f) => f.key === 'radiusSpeed').signed, true);
+});
+
+test('PARAM-06/16/18/20 参数载荷与选项：桥、跳乌龟、金飞龟、喷火枪', () => {
+  const bridge = writeExtra(2, 25, { bridgeType: 2, bridgeStyle: 5 }, '');
+  assert.equal(bridge, '002005');
+  assert.deepEqual([readExtra(2, 25, bridge).bridgeType, readExtra(2, 25, bridge).bridgeStyle], [2, 5]);
+  const bf = extraFields(2, 25);
+  assert.equal(bf[0].options.length, 6);
+  assert.equal(bf[1].options.length, 19);
+
+  const jump = writeExtra(0, 35, { jumph: 200 }, '');
+  assert.equal(jump, '200');
+  assert.equal(readExtra(0, 35, '096').jumph, 96);
+
+  const gold = writeExtra(0, 39, { radius: 64, startAngle: 30, count: 12, rotation: 1 }, '');
+  assert.equal(gold, '0640300121');
+  const gv = readExtra(0, 39, gold);
+  assert.deepEqual([gv.radius, gv.startAngle, gv.count, gv.rotation], [64, 30, 12, 1]);
+  assert.equal(gold.length, 10);
+
+  const flame = writeExtra(0, 49, { dir: 2, cycle: 1 }, '');
+  assert.equal(flame, '21');
+  const fv = readExtra(0, 49, flame);
+  assert.deepEqual([fv.dir, fv.cycle], [2, 1]);
+});
+
+test('PARAM-05/11 强制卷轴与场景控制载荷：速度/半开放、20 位场景参数与负水位', () => {
+  const scroll = writeExtra(2, 23, { speed: 250, halfOpen: 1 }, '');
+  assert.equal(scroll, '2501');
+  const sv = readExtra(2, 23, scroll);
+  assert.deepEqual([sv.speed, sv.halfOpen], [250, 1]);
+
+  const vals = {
+    bgmChange: 1, bgmId: 5, bgpChange: 1, bgpId: 12, linked: 2, waterHeight: -64,
+    weatherChange: 1, rainy: 2, fallingstars: 0, snowy: 1, thunder: 0, windy: 0, darkness: 3, brightness: 2,
+  };
+  const scene = writeExtra(2, 33, vals, '');
+  assert.equal(scene.length, 20);
+  const rv = readExtra(2, 33, scene);
+  assert.equal(rv.bgmId, 5);
+  assert.equal(rv.bgpId, 12);
+  assert.equal(rv.linked, 2);
+  assert.equal(rv.waterHeight, -64);
+  assert.equal(rv.darkness, 3);
+  assert.equal(writeExtra(2, 33, rv, scene), scene);
+  const linked = extraFields(2, 33).find((f) => f.key === 'linked');
+  assert.equal(linked.options.length, 3);
+});
+
+test('EDIT-12 方块自动配对：44 组数据、16 组映射、落点计划与 8/68 防重叠/边缘守卫', () => {
+  assert.equal(Object.keys(AUTOPAIR_GROUPS).length, 44);
+  assert.equal(AUTOPAIR_CHECKS.length, 16);
+  assert.deepEqual(autopairCheckFor(5).choices, [2, 3, 4]);
+  assert.deepEqual(autopairCheckFor(8).choices, [2, 3, 4]);
+  assert.deepEqual(autopairCheckFor(29).choices, [5, 6, 7]);
+  assert.deepEqual(autopairCheckFor(90).choices, [35, 36, 37]);
+  assert.deepEqual(autopairCheckFor(109).choices, [15, 16, 17]);
+  assert.deepEqual(autopairCheckFor(58).choices, [0, 8]);
+  assert.deepEqual(autopairCheckFor(300).choices, [0, 68]);
+  assert.equal(autopairCheckFor(1), null);
+  assert.equal(autopairChoiceValid(autopairCheckFor(5), 4), true);
+  assert.equal(autopairChoiceValid(autopairCheckFor(5), 9), false);
+  const lv = Level.parse(blankLevelText(), 'autopair.smwl');
+  let plan = autopairPlan(lv, 2, 2, 2);
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.cells.map((c) => [c.x, c.y, c.id]), [[2, 2, 5], [2, 3, 17], [3, 2, 6], [3, 3, 18]]);
+  plan = autopairPlan(lv, 2, lv.cellsX - 1, 2);
+  assert.equal(plan.ok, false);
+  assert.equal(plan.reason, 'bounds');
+  plan = autopairPlan(lv, 8, lv.cellsX - 1, 5);
+  assert.equal(plan.reason, 'edge');
+  plan = autopairPlan(lv, 68, 10, lv.cellsY - 1);
+  assert.equal(plan.reason, 'edge');
+  plan = autopairPlan(lv, 68, 10, 10);
+  assert.equal(plan.ok, true);
+  assert.equal(plan.cells.length, 2);
+  lv.setCell(10, 10, 58);
+  plan = autopairPlan(lv, 8, 10, 10);
+  assert.equal(plan.reason, 'overlap');
+  lv.setCell(10, 10, 0);
+  plan = autopairPlan(lv, 8, 10, 10);
+  assert.equal(plan.ok, true);
+  lv.setCell(2, 2, 5);
+  plan = autopairPlan(lv, 2, 2, 2);
+  assert.equal(plan.ok, true);
+});
+
+test('PARAM-13 光照位映射：面板物品位号、共享位、额外 59–68 与 71 位字符串', () => {
+  assert.equal(lightBitForItem(0, 1), 19);
+  assert.equal(lightBitForItem(0, 20), 36);
+  assert.equal(lightBitForItem(0, 39), 53);
+  assert.equal(lightBitForItem(0, 42), 54);
+  assert.equal(lightBitForItem(0, 49), 70);
+  assert.equal(lightBitForItem(0, 6), 24);
+  assert.equal(lightBitForItem(0, 7), 24);
+  assert.equal(lightBitForItem(0, 29), 27);
+  assert.equal(lightBitForItem(0, 44), 56);
+  assert.equal(lightBitForItem(0, 45), 56);
+  assert.equal(lightBitForItem(1, 6), 4);
+  assert.equal(lightBitForItem(1, 14), 6);
+  assert.equal(lightBitForItem(1, 18), 7);
+  assert.equal(lightBitForItem(1, 38), 9);
+  assert.equal(lightBitForItem(2, 19), 1);
+  assert.equal(lightBitForItem(2, 25), 3);
+  assert.equal(lightBitForItem(2, 26), 10);
+  assert.equal(lightBitForItem(2, 27), 10);
+  assert.equal(lightBitForItem(2, 28), 69);
+  assert.equal(lightBitForItem(2, 29), 69);
+  assert.equal(lightBitForItem(2, 30), 2);
+  assert.equal(lightBitForItem(2, 32), 10);
+  assert.equal(lightBitForItem(3, 1), 10);
+  assert.equal(lightBitForItem(3, 13), 10);
+  assert.equal(lightBitForItem(3, 15), 17);
+  assert.equal(lightBitForItem(3, 16), 17);
+  assert.equal(lightBitForItem(3, 18), 18);
+  assert.equal(lightBitForItem(3, 19), 11);
+  assert.equal(lightBitForItem(3, 24), 16);
+  assert.equal(lightBitForItem(3, 25), 10);
+  assert.equal(lightBitForItem(3, 27), 71);
+  assert.equal(lightBitForItem(0, 40), 0);
+  assert.equal(lightBitForItem(3, 7), 0);
+  assert.equal(EXTRA_LIGHT_BITS.length, 10);
+  assert.deepEqual(EXTRA_LIGHT_BITS.map((x) => x.bit), [59, 60, 61, 62, 63, 64, 65, 66, 67, 68]);
+  assert.equal(normalizeLightString('1').length, 71);
+  assert.equal(normalizeLightString('').length, 71);
+  let s = normalizeLightString('');
+  s = toggleLightBitInString(s, 1);
+  s = toggleLightBitInString(s, 10);
+  s = toggleLightBitInString(s, 71);
+  assert.equal(s.length, 71);
+  assert.equal(countLitBits(s), 3);
+  assert.equal(s[0], '1');
+  assert.equal(s[9], '1');
+  assert.equal(s[70], '1');
+  s = toggleLightBitInString(s, 1);
+  assert.equal(countLitBits(s), 2);
+  const lv = Level.parse(blankLevelText(), 'light.smwl');
+  assert.equal(lv.settings.get('lightobject').value.length, 71);
+  assert.match(lv.settings.get('lightobject').value, /^[01]{71}$/);
+});
+
+test('SET-07 快捷键配置：默认键位、冲突检测、保留键拒绝与持久化归一化', () => {
+  assert.equal(KEY_ACTIONS.length, 22);
+  const b = makeDefaultBindings();
+  assert.equal(bindingLabel(b.undo), 'Ctrl+Z');
+  assert.equal(bindingLabel(b.saveAs), 'Ctrl+Shift+S');
+  assert.equal(bindingLabel(b.open), 'Ctrl+Alt+O');
+  assert.equal(bindingLabel(b.autopair), 'F12');
+  assert.equal(bindingLabel(b.cpPrev), 'PgUp');
+  assert.equal(bindingLabel(b.deleteMode), 'Delete');
+  assert.equal(bindingLabel(b.accurateMove), 'Z');
+  assert.equal(findBindingConflict(b, 'grid', { ctrl: false, shift: false, alt: false, code: 'KeyZ' }), 'accurateMove');
+  assert.equal(findBindingConflict(b, 'grid', { ctrl: true, shift: false, alt: false, code: 'KeyZ' }), 'undo');
+  assert.equal(findBindingConflict(b, 'grid', { ctrl: false, shift: false, alt: false, code: 'KeyH' }), null);
+  assert.equal(reservedReason({ ctrl: false, shift: false, alt: false, code: 'F5' }), 'key.reservedF5');
+  assert.equal(reservedReason({ ctrl: true, shift: false, alt: false, code: 'KeyL' }), 'key.reservedBrowser');
+  assert.equal(reservedReason({ ctrl: true, shift: false, alt: false, code: 'KeyO' }), 'key.reservedBrowser');
+  assert.equal(reservedReason({ ctrl: false, shift: false, alt: false, code: 'Escape' }), 'key.reservedFixed');
+  assert.equal(reservedReason({ ctrl: true, shift: false, alt: true, code: 'KeyH' }), '');
+  const ev = { ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, code: 'KeyU' };
+  assert.deepEqual(eventToBinding(ev), { ctrl: true, shift: false, alt: false, code: 'KeyU' });
+  const merged = normalizeBindings({ grid: { ctrl: false, shift: false, alt: false, code: 'KeyH' }, bogus: 1, undo: { code: 42 } });
+  assert.equal(merged.grid.code, 'KeyH');
+  assert.equal(merged.undo.code, 'KeyZ');
+  assert.equal(merged.bogus, undefined);
+  const dup = normalizeBindings({ grid: { ctrl: false, shift: false, alt: false, code: 'KeyZ' } });
+  const conflicts = listBindingConflicts(dup);
+  assert.equal(conflicts.length, 1);
+  assert.deepEqual(conflicts[0].actions.sort(), ['accurateMove', 'grid']);
+});

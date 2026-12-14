@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261214z3">
+<link rel="stylesheet" href="css/app.css?v=20261214z4">
 </head>
 <body>
 <header id="topbar">
@@ -58,6 +58,18 @@
     <label class="chk"><input type="checkbox" id="chk-grid" checked><span data-i18n="btn.grid">网格</span></label>
     <label class="chk"><input type="checkbox" id="chk-icons" checked><span data-i18n="btn.icons">图标</span></label>
     <label class="chk"><input type="checkbox" id="chk-solid" checked><span data-i18n="btn.solid">实心</span></label>
+    <button id="btn-select" data-i18n-title="btn.selectHint" data-i18n-aria="btn.select">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 2"/><path d="M9 9h6v6H9z"/></svg>
+      <span data-i18n="btn.select">选区</span>
+    </button>
+    <button id="btn-imitator" data-i18n-title="btn.imitatorHint" data-i18n-aria="btn.imitator">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16v-4H4z"/><path d="M7 16V8l5-4 5 4v8"/><path d="M10 20v-5h4v5"/></svg>
+      <span data-i18n="btn.imitator">模仿者</span>
+    </button>
+    <button id="btn-autopair" data-i18n-title="btn.autopairHint" data-i18n-aria="btn.autopair">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>
+      <span data-i18n="btn.autopair">自动配对</span>
+    </button>
     <button id="btn-eraser" class="eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 21-4-4a2 2 0 0 1 0-2.8L14 3a2 2 0 0 1 2.8 0l4.2 4.2a2 2 0 0 1 0 2.8L10 21z"/><path d="m10.5 6.5 7 7"/><path d="M7 21h14"/></svg>
       <span data-i18n="btn.eraser">橡皮擦</span>
@@ -97,7 +109,19 @@
     <canvas id="canvas"></canvas>
     <div id="hint" class="hint" data-i18n="hint.open">打开一个 .smwl 关卡开始编辑</div>
     <div id="solid-badge" class="solid-badge hidden" data-i18n="solid.hidden">实心已隐藏（INVISIBLE SOLID）</div>
+    <div id="imitator-badge" class="imitator-badge hidden">
+      <span data-i18n="imitator.badge">模仿者 42 · 地面编号</span>
+      <input id="imitator-block-input" type="number" min="1" max="425" step="1">
+    </div>
     <div id="delete-badge" class="delete-badge hidden" data-i18n="deleteMode.badge">DELETE MODE: ON</div>
+    <div id="selection-bar" class="selection-bar hidden">
+      <span id="selection-info" class="mono"></span>
+      <button id="sel-copy" type="button" data-i18n="sel.copy">复制</button>
+      <button id="sel-paste" type="button" data-i18n="sel.paste">粘贴</button>
+      <button id="sel-mode" type="button" data-i18n="sel.mode">模式</button>
+      <button id="sel-exit" type="button" data-i18n="sel.exit">退出</button>
+    </div>
+    <div id="autopair-bar" class="autopair-bar hidden"></div>
     <div id="drop" class="drop" data-i18n="drop.hint">松开以读取关卡文件</div>
     <div id="stage-tools" class="stage-tools">
       <button id="m-eraser" class="icon-btn eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser">
@@ -144,7 +168,7 @@
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261214z3"></script>
-<script type="module" src="js/app.js?v=20261214z3"></script>
+<script src="js/manifest.js?v=20261214z4"></script>
+<script type="module" src="js/app.js?v=20261214z4"></script>
 </body>
 </html>
