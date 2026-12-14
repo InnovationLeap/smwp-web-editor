@@ -12,11 +12,11 @@ import {
 } from './level.js';
 import {
   paletteCodes, iconFor, itemName, codeLabel, toEditor, toStored,
-  extraFields, readExtra, writeExtra, isValidPlaceableObject,
+  extraFields, readExtra, writeExtra, isValidPlaceableObject, setObjectOffsetCorrection,
 } from './items.js';
 import { t, setLang, getLang, initLang, applyStatic } from './i18n.js';
 import { addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory } from './history.js';
-import { placementConflict, canDeleteScenery, canDeleteMark } from './rules.js';
+import { placementConflict, canDeleteScenery, canDeleteMark, itemEditorCell } from './rules.js';
 import { saveCustomMusicPack, loadCustomMusicPack, clearCustomMusicPack, orderCustomMusicFiles, isAudioFileName } from './music.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -62,6 +62,20 @@ const state = {
   showGrid: true,
   showIcons: true,
   showSolid: true,
+  colorAssist: false,
+  autosolid: false,
+  showWater: true,
+  objOffset: true,
+  deleteMode: false,
+  toolReadyAt: 0,
+  toolVariant: {},
+  scrollKeys: new Set(),
+  waterKeys: new Set(),
+  waterSession: null,
+  waterCommitTimer: 0,
+  cpIndex: -1,
+  middleClick: null,
+  modalOpen: false,
   pixelCanvas: true,
   showCode: false,
   showBackground: true,
@@ -92,6 +106,7 @@ const state = {
   bgmStatusEl: null,
   bgmIdleText: '',
   customMusic: { pack: '', tracks: [] },
+  bgAnim: { cloudDrift: 0, waterAlpha: 1, tick: 0, lastTs: 0, lastBid: -1 },
   needsRender: true,
 };
 
@@ -161,6 +176,10 @@ const PANO_AUTOSCROLL_KEY = 'smwp.panoramaAutoscroll';
 const COMPRESS_SAVE_KEY = 'smwp.compressSave';
 const HISTORY_LIMIT_KEY = 'smwp.historyLimit';
 const SHOW_SOLID_KEY = 'smwp.showSolid';
+const COLOR_ASSIST_KEY = 'smwp.colorAssist';
+const AUTOSOLID_KEY = 'smwp.autosolid';
+const SHOW_WATER_KEY = 'smwp.showWater';
+const OBJECT_OFFSET_KEY = 'smwp.objectOffset';
 
 function initRenderPrefs() {
   try {
@@ -172,10 +191,29 @@ function initRenderPrefs() {
     state.panoramaAutoscroll = localStorage.getItem(PANO_AUTOSCROLL_KEY) === '1';
     state.compressSave = localStorage.getItem(COMPRESS_SAVE_KEY) !== '0';
     state.showSolid = localStorage.getItem(SHOW_SOLID_KEY) !== '0';
+    state.colorAssist = localStorage.getItem(COLOR_ASSIST_KEY) === '1';
+    state.autosolid = localStorage.getItem(AUTOSOLID_KEY) === '1';
+    state.showWater = localStorage.getItem(SHOW_WATER_KEY) !== '0';
+    state.objOffset = localStorage.getItem(OBJECT_OFFSET_KEY) !== '0';
     const hl = localStorage.getItem(HISTORY_LIMIT_KEY);
     if (hl != null && Number.isFinite(Number(hl))) state.historyLimit = Math.max(0, Math.min(50, Math.trunc(Number(hl))));
   } catch { /* ignore */ }
   syncShowSolidUI();
+  syncColorAssistUI();
+  syncAutosolidUI();
+  setObjectOffsetCorrection(state.objOffset);
+}
+
+function setObjOffset(on) {
+  state.objOffset = !!on;
+  setObjectOffsetCorrection(state.objOffset);
+  try { localStorage.setItem(OBJECT_OFFSET_KEY, state.objOffset ? '1' : '0'); } catch { /* ignore */ }
+  const box = $('#ed-objoffset');
+  if (box) box.checked = state.objOffset;
+  toast(t(state.objOffset ? 'toast.objOffsetOn' : 'toast.objOffsetOff'));
+  buildItemPane();
+  updateStatus();
+  requestRender();
 }
 
 function setCompressSave(on) {
@@ -239,6 +277,383 @@ function setShowSolid(on) {
   try { localStorage.setItem(SHOW_SOLID_KEY, state.showSolid ? '1' : '0'); } catch { /* ignore */ }
   syncShowSolidUI();
   requestRender();
+}
+
+function setShowWater(on) {
+  state.showWater = !!on;
+  try { localStorage.setItem(SHOW_WATER_KEY, state.showWater ? '1' : '0'); } catch { /* ignore */ }
+  const box = $('#ed-water');
+  if (box) box.checked = state.showWater;
+  requestRender();
+}
+
+function markToolSelected() {
+  state.toolReadyAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 260;
+}
+
+const VARIANT_SPECS = {
+  '0-17': [{ key: 'dir', labelKey: 'xf.dir', min: 0, max: 3, def: 0 }],
+  '0-22': [{ key: 'dir', labelKey: 'xf.dir', min: 0, max: 3, def: 0 }],
+  '0-37': [{ key: 'dir', labelKey: 'xf.dir', min: 0, max: 3, def: 0 }],
+  '0-43': [{ key: 'shell', labelKey: 'xf.shell', min: 0, max: 11, def: 0 }],
+  '0-49': [{ key: 'cycle', labelKey: 'xf.cycle', min: 0, max: 1, def: 0 }],
+  '0-20': [{
+    key: 'isPetal', labelKey: 'xf.isPetal', min: 0, max: 1, def: 0,
+    set: (extra, val) => {
+      const base = String(extra || '').padEnd(9, '0').slice(0, 9);
+      if (!val) return base;
+      const tail = String(extra || '').length >= 16 ? String(extra).slice(10, 16) : '200001';
+      return base + '1' + tail.slice(0, 6);
+    },
+  }],
+  '2-23': [{ key: 'halfOpen', labelKey: 'xf.halfOpen', min: 0, max: 1, def: 0 }],
+  '2-25': [{ key: 'bridgeStyle', labelKey: 'xf.bridgeStyle', min: 0, max: 18, def: 0 }],
+  '2-27': [{ key: 'color', labelKey: 'xf.color', min: 0, max: 7, def: 0 }],
+  '2-28': [{ key: 'color', labelKey: 'xf.color', min: 0, max: 7, def: 0 }],
+  '2-29': [{ key: 'color', labelKey: 'xf.color', min: 0, max: 7, def: 0 }],
+  '2-31': [{ key: 'solidType', labelKey: 'xf.solidType', min: 0, max: 2, def: 0 }],
+  '2-32': [{ key: 'type', labelKey: 'xf.type', min: 0, max: 2, def: 0 }],
+};
+
+function variantSpecsFor(cat, code) {
+  return VARIANT_SPECS[cat + '-' + code] || [];
+}
+
+function getVariantValue(cat, code, spec) {
+  if (cat === 2 && code === 32 && spec.key === 'type') return state.fluidPlace.type;
+  const store = state.toolVariant[cat + '-' + code];
+  return store && store[spec.key] !== undefined ? store[spec.key] : (spec.def ?? 0);
+}
+
+function setVariantValue(cat, code, spec, value) {
+  if (cat === 2 && code === 32 && spec.key === 'type') state.fluidPlace.type = value;
+  const key = cat + '-' + code;
+  if (!state.toolVariant[key]) state.toolVariant[key] = {};
+  state.toolVariant[key][spec.key] = value;
+}
+
+function buildToolExtra(cat, code) {
+  const specs = variantSpecsFor(cat, code);
+  if (!specs.length) return '';
+  const store = state.toolVariant[cat + '-' + code];
+  if (!store) return '';
+  const fields = extraFields(cat, code);
+  let raw = '';
+  for (const spec of specs) {
+    if (store[spec.key] === undefined) continue;
+    const val = store[spec.key];
+    if (spec.set) {
+      raw = spec.set(raw, val);
+    } else if (fields.some((f) => f.key === spec.key)) {
+      const vals = { ...readExtra(cat, code, raw) };
+      vals[spec.key] = val;
+      raw = writeExtra(cat, code, vals, raw);
+    }
+  }
+  return raw;
+}
+
+function variantLabel(spec) {
+  const text = t(spec.labelKey || spec.key);
+  return text === spec.labelKey ? (spec.key || '') : text;
+}
+
+function applyVariantToSelected(spec, value) {
+  const item = state.selected;
+  if (!item) return;
+  const oldExtra = item.extra || '';
+  let nextExtra;
+  if (spec.set) {
+    nextExtra = spec.set(oldExtra, value);
+  } else {
+    const f = extraFields(item.cat, item.code).find((x) => x.key === spec.key);
+    if (!f) return;
+    const vals = { ...readExtra(item.cat, item.code, oldExtra) };
+    vals[spec.key] = value;
+    nextExtra = writeExtra(item.cat, item.code, vals, oldExtra);
+  }
+  if (nextExtra === oldExtra) return;
+  item.extra = nextExtra;
+  item.dirty = true;
+  const label = variantLabel(spec);
+  pushCommand(t('cmd.field', { label }),
+    () => { item.extra = oldExtra; item.dirty = true; afterMutation(); if (state.selected === item) buildItemPane(); },
+    () => { item.extra = nextExtra; item.dirty = true; afterMutation(); if (state.selected === item) buildItemPane(); });
+  afterMutation();
+  buildItemPane();
+}
+
+function openWaterDialog() {
+  const lv = state.level;
+  if (!lv) { toast(t('toast.noLevel'), true); return; }
+  const cur = Number(lv.header.waterLevel) || 0;
+  const body = document.createElement('div');
+  const hint = document.createElement('p');
+  hint.className = 'readout';
+  hint.textContent = t('water.hint');
+  body.appendChild(hint);
+  const row = document.createElement('div');
+  row.className = 'field';
+  const label = document.createElement('label');
+  label.textContent = t('water.tile');
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.id = 'water-tile-input';
+  input.step = '1';
+  input.min = '1';
+  input.max = '31250';
+  input.value = String(Math.floor((cur + 16) / 32));
+  row.appendChild(label);
+  row.appendChild(input);
+  body.appendChild(row);
+  const preview = document.createElement('div');
+  preview.className = 'readout';
+  body.appendChild(preview);
+  const warning = document.createElement('div');
+  warning.className = 'warn-text';
+  warning.id = 'water-warning';
+  warning.hidden = true;
+  body.appendChild(warning);
+  const read = () => {
+    if (input.value.trim() === '' || !Number.isFinite(Number(input.value)) || !Number.isInteger(Number(input.value))) return null;
+    const tile = Number(input.value);
+    const val = Math.floor(tile * 32 - 16);
+    return { tile, val };
+  };
+  const update = () => {
+    const r = read();
+    if (!r) { preview.textContent = t('water.invalid'); warning.hidden = true; return; }
+    preview.textContent = t('water.preview', { tile: r.tile, val: r.val, cur });
+    const bad = r.val < 0 || r.val > 999999;
+    warning.textContent = bad ? t('water.rangeError') : '';
+    warning.hidden = !bad;
+  };
+  input.addEventListener('input', update);
+  const actions = [
+    { label: t('ui.cancel') },
+    {
+      label: t('water.apply'),
+      kind: 'primary',
+      onClick: () => {
+        const r = read();
+        if (!r) { toast(t('water.invalid'), true); return false; }
+        if (r.val < 0 || r.val > 999999) { toast(t('water.rangeError'), true); return false; }
+        commitHeaderValue('waterLevel', r.val);
+        toast(t('water.saved', { v: r.val }));
+        return true;
+      },
+    },
+  ];
+  openModal({ title: t('water.title'), body, actions });
+  update();
+}
+
+function applyWaterDelta(delta) {
+  const lv = state.level;
+  if (!lv) return;
+  const cur = Number(lv.header.waterLevel) || 0;
+  const next = Math.max(0, Math.min(999999, cur + delta));
+  if (next === cur) return;
+  if (!state.waterSession) state.waterSession = { before: cur };
+  lv.setHeader('waterLevel', next);
+  lv.dirty = true;
+  requestRender();
+  clearTimeout(state.waterCommitTimer);
+  state.waterCommitTimer = setTimeout(() => finishWaterSession(), 450);
+}
+
+function finishWaterSession() {
+  clearTimeout(state.waterCommitTimer);
+  const s = state.waterSession;
+  state.waterSession = null;
+  state.waterKeys.clear();
+  const lv = state.level;
+  if (!s || !lv) return;
+  const after = Number(lv.header.waterLevel) || 0;
+  if (after === s.before) return;
+  pushCommand(t('cmd.header', { label: fieldLabel('waterLevel') }),
+    () => { lv.setHeader('waterLevel', s.before); afterMutation(); syncLevelPane(); },
+    () => { lv.setHeader('waterLevel', after); afterMutation(); syncLevelPane(); });
+  afterMutation();
+  syncLevelPane();
+}
+
+function waterKeyDelta(e) {
+  if (e.code === 'NumpadAdd' || e.key === '+') return -4;
+  if (e.code === 'NumpadSubtract' || e.key === '-') return 4;
+  if (e.shiftKey && e.code === 'ArrowUp') return -4;
+  if (e.shiftKey && e.code === 'ArrowDown') return 4;
+  return 0;
+}
+
+const SCROLL_KEY_DIRS = {
+  ArrowLeft: [-1, 0, 'h'], KeyA: [-1, 0, 'h'],
+  ArrowRight: [1, 0, 'h'], KeyD: [1, 0, 'h'],
+  ArrowUp: [0, -1, 'v'], KeyW: [0, -1, 'v'],
+  ArrowDown: [0, 1, 'v'], KeyS: [0, 1, 'v'],
+};
+
+function applyScrollStep() {
+  const lv = state.level;
+  if (!lv || !state.scrollKeys.size) return;
+  const scale = state.view.scale;
+  const viewW = stage.clientWidth / scale;
+  const viewH = stage.clientHeight / scale;
+  const has = (id) => state.scrollKeys.has(id);
+  const left = has('ArrowLeft') || has('KeyA');
+  const right = has('ArrowRight') || has('KeyD');
+  const up = has('ArrowUp') || has('KeyW');
+  const down = has('ArrowDown') || has('KeyS');
+  const stepH = (has('ArrowLeft') && has('KeyA')) || (has('ArrowRight') && has('KeyD')) ? 64 : 32;
+  const stepV = (has('ArrowUp') && has('KeyW')) || (has('ArrowDown') && has('KeyS')) ? 64 : 32;
+  let dx = 0;
+  let dy = 0;
+  if (left && !right) dx = -stepH / scale;
+  else if (right && !left) dx = stepH / scale;
+  if (up && !down) dy = -stepV / scale;
+  else if (down && !up) dy = stepV / scale;
+  let changed = false;
+  if (dx && lv.width > viewW) {
+    const nx = Math.max(0, Math.min(lv.width - viewW, state.view.x + dx));
+    if (nx !== state.view.x) { state.view.x = nx; changed = true; }
+  }
+  if (dy && lv.height > viewH) {
+    const ny = Math.max(0, Math.min(lv.height - viewH, state.view.y + dy));
+    if (ny !== state.view.y) { state.view.y = ny; changed = true; }
+  }
+  if (changed) { updateStatus(); requestRender(); }
+}
+
+function checkpointPoints(lv) {
+  const pts = [];
+  for (const it of lv.items) {
+    if (it.cat !== 2 || (it.code !== 19 && it.code !== 20)) continue;
+    const [x, y] = toEditor(2, it.code, it.x, it.y);
+    pts.push({ item: it, x, y, code: it.code });
+  }
+  pts.sort((a, b) => (a.code !== b.code ? a.code - b.code : (a.x !== b.x ? a.x - b.x : a.y - b.y)));
+  return pts;
+}
+
+function jumpCheckpoint(step) {
+  const lv = state.level;
+  if (!lv) return false;
+  const pts = checkpointPoints(lv);
+  if (!pts.length) return false;
+  let idx;
+  if (state.cpIndex < 0 || state.cpIndex >= pts.length) idx = step > 0 ? 0 : pts.length - 1;
+  else idx = (state.cpIndex + step + pts.length) % pts.length;
+  state.cpIndex = idx;
+  const p = pts[idx];
+  const s = state.view.scale;
+  state.view.x = p.x + 16 - stage.clientWidth / s / 2;
+  state.view.y = p.y + 16 - stage.clientHeight / s / 2;
+  selectItem(p.item);
+  updateZoomLabel();
+  requestRender();
+  updateStatus();
+  toast(t('view.cpJump', { i: idx + 1, n: pts.length, x: p.x, y: p.y }));
+  return true;
+}
+
+function adjustToolVariant(delta) {
+  const tool = state.tool;
+  if (!tool || tool.kind !== 'object') return false;
+  const cat = tool.cat;
+  const code = tool.code;
+  const specs = variantSpecsFor(cat, code);
+  if (!specs.length) return false;
+  const spec = specs[0];
+  const cur = getVariantValue(cat, code, spec);
+  const span = spec.max - spec.min + 1;
+  const next = ((cur - spec.def + delta) % span + span) % span + spec.def;
+  if (next === cur) return true;
+  setVariantValue(cat, code, spec, next);
+  if (state.selected && state.selected.cat === cat && state.selected.code === code) applyVariantToSelected(spec, next);
+  toast(t('toast.variant', { label: variantLabel(spec), value: String(next) }));
+  requestRender();
+  return true;
+}
+
+function performMiddleClickAction() {
+  const tool = state.tool;
+  if (tool && tool.kind === 'object' && tool.cat === 2 && (tool.code === 28 || tool.code === 29)) {
+    const next = tool.code === 28 ? 29 : 28;
+    state.tool = { kind: 'object', cat: 2, code: next };
+    renderPalette();
+    updateStatus(t('toast.middleToggle', { label: itemDisplayName(2, next) }));
+    requestRender();
+    return true;
+  }
+  return false;
+}
+
+
+
+function syncColorAssistUI() {
+  const box = $('#ed-assist');
+  if (box) box.checked = state.colorAssist;
+}
+
+function setColorAssist(on) {
+  state.colorAssist = !!on;
+  try { localStorage.setItem(COLOR_ASSIST_KEY, state.colorAssist ? '1' : '0'); } catch { /* ignore */ }
+  syncColorAssistUI();
+  renderPalette();
+  requestRender();
+}
+
+function syncAutosolidUI() {
+  const box = $('#ed-autosolid');
+  if (box) box.checked = state.autosolid;
+}
+
+function setAutosolid(on, { quiet = false } = {}) {
+  state.autosolid = !!on;
+  try { localStorage.setItem(AUTOSOLID_KEY, state.autosolid ? '1' : '0'); } catch { /* ignore */ }
+  syncAutosolidUI();
+  if (!quiet) toast(t(state.autosolid ? 'toast.autosolidOn' : 'toast.autosolidOff'));
+}
+
+function toggleAutosolid() {
+  setAutosolid(!state.autosolid);
+}
+
+function updateDocumentTitle() {
+  document.title = (state.deleteMode ? 'DELETE MODE: ON - ' : '') + t('app.title');
+}
+
+function updateDeleteModeUI() {
+  const badge = $('#delete-badge');
+  if (badge) badge.classList.toggle('hidden', !state.deleteMode);
+  const box = $('#ed-delete-mode');
+  if (box) box.checked = state.deleteMode;
+  updateDocumentTitle();
+  requestRender();
+}
+
+function setDeleteMode(on) {
+  state.deleteMode = !!on;
+  if (state.deleteMode) {
+    cancelPendingClick();
+    cancelRegionDrag();
+    if (state.pipeWizard) cancelPipeWizard(false);
+    if (state.accurate) endAccurateMove();
+  }
+  updateDeleteModeUI();
+  toast(t(state.deleteMode ? 'deleteMode.on' : 'deleteMode.off'));
+}
+
+async function requestToggleDeleteMode() {
+  if (state.deleteMode) {
+    const ok = await confirmModal(t('deleteMode.confirmOff'), { danger: false });
+    if (ok) setDeleteMode(false);
+    else updateDeleteModeUI();
+  } else {
+    const ok = await confirmModal(t('deleteMode.confirmOn'), {});
+    if (ok) setDeleteMode(true);
+    else updateDeleteModeUI();
+  }
 }
 
 /* ---------- 代码显示 ---------- */
@@ -468,6 +883,7 @@ function openModal({ title, body = '', actions = [], dismissible = true, onDismi
   const close = (result) => {
     if (closed) return;
     closed = true;
+    state.modalOpen = false;
     root.classList.add('hidden');
     document.removeEventListener('keydown', onKey, true);
     root.removeEventListener('mousedown', onBackdrop);
@@ -490,6 +906,9 @@ function openModal({ title, body = '', actions = [], dismissible = true, onDismi
     actionsEl.appendChild(btn);
   }
   root.classList.remove('hidden');
+  state.modalOpen = true;
+  state.scrollKeys.clear();
+  if (state.waterSession) finishWaterSession();
   root.addEventListener('mousedown', onBackdrop);
   document.addEventListener('keydown', onKey, true);
   const modal = { root, body: bodyEl, actions: actionsEl, close, dismiss };
@@ -572,6 +991,16 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     state.pipeWizard = null;
     state.accurate = null;
     state.regionDrag = null;
+    state.scrollKeys.clear();
+    state.waterKeys.clear();
+    clearTimeout(state.waterCommitTimer);
+    state.waterSession = null;
+    state.deleteMode = false;
+    state.toolReadyAt = 0;
+    state.toolVariant = {};
+    state.cpIndex = -1;
+    state.middleClick = null;
+    state.bgAnim = { cloudDrift: 0, waterAlpha: 1, tick: 0, lastTs: 0, lastBid: -1 };
     $('#hint').classList.add('hidden');
     fitView();
     buildLevelPane();
@@ -580,6 +1009,7 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     refreshCheck();
     updateUndoButtons();
     updateStatus();
+    updateDeleteModeUI();
     toast(t('toast.opened', {
       name,
       fmt: t(gzipped ? 'fmt.gzip' : 'fmt.plain'),
@@ -617,6 +1047,16 @@ function newLevel() {
     state.pipeWizard = null;
     state.accurate = null;
     state.regionDrag = null;
+    state.scrollKeys.clear();
+    state.waterKeys.clear();
+    clearTimeout(state.waterCommitTimer);
+    state.waterSession = null;
+    state.deleteMode = false;
+    state.toolReadyAt = 0;
+    state.toolVariant = {};
+    state.cpIndex = -1;
+    state.middleClick = null;
+    state.bgAnim = { cloudDrift: 0, waterAlpha: 1, tick: 0, lastTs: 0, lastBid: -1 };
     $('#hint').classList.add('hidden');
     fitView();
     buildLevelPane();
@@ -625,6 +1065,7 @@ function newLevel() {
     refreshCheck();
     updateUndoButtons();
     updateStatus();
+    updateDeleteModeUI();
     toast(t('toast.newLevel', { w: 3200, h: 480 }));
   } catch (err) {
     toast(t('toast.openFailed', { msg: err.message }), true);
@@ -1357,7 +1798,7 @@ async function buildPanorama() {
       if (item.cat === 1 && code === 42) {
         images.add(getImage('s_blocks_sheet', 0));
       } else {
-        const icon = iconFor(item.cat, code);
+        const icon = iconFor(item.cat, code, { color: panoNum(item.extra || '', 0), assist: false });
         if (icon) images.add(getImage(icon.bank, icon.frame));
       }
     }
@@ -1474,6 +1915,7 @@ function renderPalette() {
         state.tool = { kind: 'block', id };
         state.pipeWizard = null;
         state.accurate = null;
+        markToolSelected();
         renderPalette();
         updateStatus(t('toast.pickBlock', { label: blockDisplayName(id) }));
         closeDrawersOnMobile();
@@ -1505,6 +1947,7 @@ function renderPalette() {
       state.tool = { kind: 'pipe' };
       state.pipeWizard = null;
       state.accurate = null;
+      markToolSelected();
       state.selected = null;
       buildItemPane();
       renderPalette();
@@ -1531,7 +1974,7 @@ function renderPalette() {
         cell.style.imageRendering = 'pixelated';
       }
     } else {
-      const icon = iconFor(cat, code);
+      const icon = iconFor(cat, code, { assist: state.colorAssist });
       if (icon) {
         const sizes = MANIFEST.bankSizes || {};
         const boxes = MANIFEST.bankFrames || {};
@@ -1571,6 +2014,7 @@ function renderPalette() {
       state.tool = { kind: 'object', cat, code };
       state.pipeWizard = null;
       state.accurate = null;
+      markToolSelected();
       state.selected = null;
       if (cat === 2 && (code === 18 || code === 22 || code === 31) && !state.showSolid) setShowSolid(true);
       buildItemPane();
@@ -1677,6 +2121,11 @@ function buildLevelPane() {
         input.value = old;
         return;
       }
+      if (f.key === 'waterLevel' && (!Number.isInteger(next) || next < 0 || next > 999999)) {
+        toast(t('water.rangeError'), true);
+        input.value = old;
+        return;
+      }
       if (next === old) return;
       if (!lv.setHeader(f.key, next)) {
         toast(t('toast.invalidNumber'), true);
@@ -1712,6 +2161,12 @@ function buildLevelPane() {
   bgmPickBtn.title = t('bgm.openHint');
   bgmPickBtn.onclick = () => { openBgmPicker(); };
   resizeRow.appendChild(bgmPickBtn);
+  const waterBtn = document.createElement('button');
+  waterBtn.id = 'btn-water-level';
+  waterBtn.textContent = t('water.open');
+  waterBtn.title = t('water.openHint');
+  waterBtn.onclick = openWaterDialog;
+  resizeRow.appendChild(waterBtn);
   resizeRow.classList.add('wrap');
   head.appendChild(resizeRow);
   pane.appendChild(head);
@@ -1891,6 +2346,60 @@ function buildEditorPane() {
   solidRow.appendChild(solidBox);
   solidRow.appendChild(document.createTextNode(t('editor.showSolid')));
   display.appendChild(solidRow);
+  const assistRow = document.createElement('label');
+  assistRow.className = 'chk';
+  assistRow.title = t('editor.colorAssistHint');
+  const assistBox = document.createElement('input');
+  assistBox.type = 'checkbox';
+  assistBox.id = 'ed-assist';
+  assistBox.checked = state.colorAssist;
+  assistBox.onchange = () => setColorAssist(assistBox.checked);
+  assistRow.appendChild(assistBox);
+  assistRow.appendChild(document.createTextNode(t('editor.colorAssist')));
+  display.appendChild(assistRow);
+  const waterRow = document.createElement('label');
+  waterRow.className = 'chk';
+  const waterBox = document.createElement('input');
+  waterBox.type = 'checkbox';
+  waterBox.id = 'ed-water';
+  waterBox.checked = state.showWater;
+  waterBox.onchange = () => setShowWater(waterBox.checked);
+  waterRow.appendChild(waterBox);
+  waterRow.appendChild(document.createTextNode(t('editor.showWater')));
+  display.appendChild(waterRow);
+  const autoSolidRow = document.createElement('label');
+  autoSolidRow.className = 'chk';
+  autoSolidRow.title = t('editor.autosolidHint');
+  const autoSolidBox = document.createElement('input');
+  autoSolidBox.type = 'checkbox';
+  autoSolidBox.id = 'ed-autosolid';
+  autoSolidBox.checked = state.autosolid;
+  autoSolidBox.onchange = () => setAutosolid(autoSolidBox.checked, { quiet: true });
+  autoSolidRow.appendChild(autoSolidBox);
+  autoSolidRow.appendChild(document.createTextNode(t('editor.autosolid')));
+  display.appendChild(autoSolidRow);
+  const delModeRow = document.createElement('label');
+  delModeRow.className = 'chk';
+  delModeRow.title = t('editor.deleteModeHint');
+  const delModeBox = document.createElement('input');
+  delModeBox.type = 'checkbox';
+  delModeBox.id = 'ed-delete-mode';
+  delModeBox.checked = state.deleteMode;
+  delModeBox.onchange = () => { requestToggleDeleteMode(); };
+  delModeRow.appendChild(delModeBox);
+  delModeRow.appendChild(document.createTextNode(t('editor.deleteMode')));
+  display.appendChild(delModeRow);
+  const objOffsetRow = document.createElement('label');
+  objOffsetRow.className = 'chk';
+  objOffsetRow.title = t('editor.objOffsetHint');
+  const objOffsetBox = document.createElement('input');
+  objOffsetBox.type = 'checkbox';
+  objOffsetBox.id = 'ed-objoffset';
+  objOffsetBox.checked = state.objOffset;
+  objOffsetBox.onchange = () => setObjOffset(objOffsetBox.checked);
+  objOffsetRow.appendChild(objOffsetBox);
+  objOffsetRow.appendChild(document.createTextNode(t('editor.objOffset')));
+  display.appendChild(objOffsetRow);
   pane.appendChild(display);
 
   const panoSec = document.createElement('div');
@@ -3479,7 +3988,7 @@ function render() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = colors.bg;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  if (!lv) return;
+  if (!lv) { updateScrollbars(); return; }
 
   const { x: vx, y: vy, scale } = state.view;
   const viewW = canvas.width / dpr / scale;
@@ -3497,12 +4006,55 @@ function render() {
   ctx.fillRect(0, 0, lv.width, lv.height);
 
   if (state.showBackground) drawBackground(lv, vx, vy, viewW, viewH);
+  drawSceneryLayer(lv, vx, vy, viewW, viewH);
   drawTerrain(lv, vx, vy, viewW, viewH);
+  if (state.showWater) drawWater(lv, vx, vy, viewW, viewH);
   if (state.showGrid) drawGrid(lv, vx, vy, viewW, viewH);
-  drawItems(lv, vx, vy, viewW, viewH);
+  drawCameraRegionLayer(lv, vx, vy, viewW, viewH);
+  drawPipeOverlays(lv, vx, vy, viewW, viewH, 256);
+  drawRegionOverlays(lv, vx, vy, viewW, viewH, 256);
+  drawMainLayer(lv, vx, vy, viewW, viewH);
+  if (state.showSolid) drawSolidLayer(lv, vx, vy, viewW, viewH);
+  drawSelectionHighlight(lv);
+  drawAccurateHighlight();
   drawHover(lv);
   if (state.tool && state.tool.kind === 'pipe') drawPipeWizardPreview(lv);
   if (state.regionDrag) drawRegionDragPreview(lv);
+  updateScrollbars();
+}
+
+function drawWater(lv, vx, vy, viewW, viewH) {
+  const water = Number(lv.header.waterLevel) || 0;
+  const top = Math.max(0, Math.min(lv.height, water));
+  if (top >= lv.height) return;
+  const lava = lv.getSetting('lava', 0) ? 1 : 0;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, lv.width, lv.height);
+  ctx.clip();
+  const grad = ctx.createLinearGradient(0, top, 0, lv.height);
+  if (lava) {
+    grad.addColorStop(0, 'rgba(255,96,32,0.42)');
+    grad.addColorStop(1, 'rgba(160,24,8,0.55)');
+  } else {
+    grad.addColorStop(0, 'rgba(72,144,255,0.40)');
+    grad.addColorStop(1, 'rgba(16,64,180,0.52)');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, top, lv.width, lv.height - top);
+  const phase = (state.bgAnim && state.bgAnim.tick ? state.bgAnim.tick : 0) * 0.08;
+  ctx.strokeStyle = lava ? 'rgba(255,200,120,0.9)' : 'rgba(190,230,255,0.9)';
+  ctx.lineWidth = Math.max(1 / state.view.scale, 1.2 / state.view.scale);
+  ctx.beginPath();
+  const x0 = Math.max(0, vx);
+  const x1 = Math.min(lv.width, vx + viewW);
+  let first = true;
+  for (let x = x0; x <= x1; x += 4) {
+    const y = top + Math.sin(x / 28 + phase) * 1.6;
+    if (first) { ctx.moveTo(x, y); first = false; } else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 /**
@@ -3514,8 +4066,12 @@ function render() {
  */
 function drawBackground(lv, vx, vy, viewW, viewH) {
   const table = MANIFEST.bgTable || {};
-  const rows = table[String(lv.header.background)] || table['1'];
+  const bgId = Number(lv.header.background) || 1;
+  const rows = table[String(bgId)] || table['1'];
   if (!rows || !rows.length) return;
+  const fx = !state.exportMode && (bgId === 4 || bgId === 29);
+  const cloudDrift = fx ? (state.bgAnim.cloudDrift || 0) : 0;
+  const waterAlpha = fx ? (state.bgAnim.waterAlpha ?? 1) : 1;
   const sizes = MANIFEST.bgs || {};
   const camX = Math.max(0, Math.min(lv.width, vx));
   const camY = Math.max(0, Math.min(lv.height, vy));
@@ -3540,14 +4096,16 @@ function drawBackground(lv, vx, vy, viewW, viewH) {
     let y = r.yMode === 1 ? lv.height - r.yValue : r.yMode === 2 ? camY + r.yValue : r.yValue;
     // 背景 28 层 1 的 y 依赖自身缩放（background_show.gml 特判）
     if (r.spr === 'background_LM') y = lv.height - 320 * ys;
-    const x = r.xMode === 0 ? r.k : camX - parallax3 * r.k;
+    const x = r.xMode === 0 ? r.k : camX - parallax3 * r.k + cloudDrift * (r.d || 0);
 
     const tw = size.w * xs;
     const th = size.h * ys;
     if (!(tw > 0) || !(th > 0)) continue;
 
+    const layerAlpha = r.alpha === -1 ? waterAlpha : Math.max(0, Math.min(1, r.alpha));
+    if (layerAlpha <= 0) continue;
     const prevAlpha = ctx.globalAlpha;
-    ctx.globalAlpha = prevAlpha * (r.alpha === -1 ? 1 : Math.max(0, Math.min(1, r.alpha)));
+    ctx.globalAlpha = prevAlpha * layerAlpha;
 
     const startX = ((x % tw) + tw) % tw - tw;
     const right = vx + viewW + tw;
@@ -3570,6 +4128,32 @@ function drawBackground(lv, vx, vy, viewW, viewH) {
     ctx.globalAlpha = prevAlpha;
   }
   ctx.restore();
+}
+
+/** VIEW-11：GM8 仅背景 4/29 有云漂移/随水位淡入淡出；逐帧更新，全景图导出时保持静态 */
+function stepBackgroundAnimation(now) {
+  const lv = state.level;
+  if (!lv || state.exportMode || !state.showBackground) return false;
+  const bid = Number(lv.header.background) || 1;
+  const a = state.bgAnim;
+  if (a.lastBid !== bid) {
+    a.lastBid = bid;
+    a.cloudDrift = 0;
+    a.waterAlpha = 1;
+    a.lastTs = now;
+    return bid === 4 || bid === 29;
+  }
+  if (bid !== 4 && bid !== 29) return false;
+  const dt = Math.min(64, Math.max(0, now - (a.lastTs || now)));
+  if (dt <= 0) return false;
+  a.lastTs = now;
+  const frames = dt / (1000 / 60);
+  a.cloudDrift += 0.2 * frames;
+  const water = Number(lv.header.waterLevel) || 0;
+  if (state.view.y + 100 > water) a.waterAlpha = Math.max(0, a.waterAlpha - 0.05 * frames);
+  else if (state.view.y + 100 < water) a.waterAlpha = Math.min(1, a.waterAlpha + 0.05 * frames);
+  a.tick += frames;
+  return true;
 }
 
 function drawTerrain(lv, vx, vy, viewW, viewH) {
@@ -3629,11 +4213,70 @@ function drawGrid(lv, vx, vy, viewW, viewH) {
   ctx.strokeRect(0, 0, lv.width, lv.height);
 }
 
-function drawItems(lv, vx, vy, viewW, viewH) {
+function isSolidMarker(item) {
+  return item.cat === 2 && (item.code === 18 || item.code === 22 || item.code === 31);
+}
+
+function drawItemSprite(item, ex, ey, scale) {
+  if (!drawObjectIcon(item, ex, ey)) {
+    drawPlaceholder(item, ex, ey, 1);
+  }
+  // 缩得很小时物件图标只剩几个像素，补一个分类色小方块保证可见（奖励/景物尤其明显）
+  if (scale < 0.35 && !state.exportMode && (item.cat === 1 || item.cat === 3)) {
+    const size = Math.max(7 / scale, 6);
+    ctx.fillStyle = categoryColor(item.cat);
+    ctx.globalAlpha = 0.95;
+    ctx.fillRect(
+      Math.floor(ex / CELL) * CELL + CELL / 2 - size / 2,
+      Math.floor(ey / CELL) * CELL + CELL / 2 - size / 2,
+      size, size,
+    );
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** GM8 层级：景物/模仿者(10) 在方块(9)与其余物件(6)之下；在绘制地形前调用 */
+function drawSceneryLayer(lv, vx, vy, viewW, viewH) {
   const margin = 256;
   const scale = state.view.scale;
-  // 镜头控制元件（标记 34）：GM 编辑器会画出起点/终点图标和区域红框。
-  // 先画所有区域（框 + 终点图标），再画物件图标，避免红框盖住图标。
+  for (const item of lv.items) {
+    if (item.cat !== 1) continue;
+    const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+    if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
+    drawItemSprite(item, ex, ey, scale);
+  }
+}
+
+/** 主物件层：敌人(0) / 标记(2，不含动态置顶的 18/22/31) / 奖励(3) */
+function drawMainLayer(lv, vx, vy, viewW, viewH) {
+  const margin = 256;
+  const scale = state.view.scale;
+  for (const item of lv.items) {
+    if (item.cat === 4 || item.cat === 1) continue;
+    if (item.cat !== 0 && item.cat !== 2 && item.cat !== 3) continue;
+    if (isSolidMarker(item)) continue;
+    const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+    if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
+    drawItemSprite(item, ex, ey, scale);
+  }
+}
+
+/** SOLID(18)/SEALER(22)/LEDGE(31) 动态 depth=-1000，置顶绘制 */
+function drawSolidLayer(lv, vx, vy, viewW, viewH) {
+  if (!state.showSolid) return;
+  const margin = 256;
+  const scale = state.view.scale;
+  for (const item of lv.items) {
+    if (!isSolidMarker(item)) continue;
+    const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+    if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
+    drawItemSprite(item, ex, ey, scale);
+  }
+}
+
+/** 镜头控制元件（标记 34）的区域红框/终点图标（在物件图标下层绘制） */
+function drawCameraRegionLayer(lv, vx, vy, viewW, viewH) {
+  const margin = 256;
   for (const item of lv.items) {
     const region = cameraRegion(item);
     if (!region) continue;
@@ -3643,52 +4286,36 @@ function drawItems(lv, vx, vy, viewW, viewH) {
     if (rx1 < vx - margin || ry1 < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
     drawCameraRegion(ex, ey, region.endX, region.endY);
   }
-  for (const item of lv.items) {
-    const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
-    if (item.cat === 4) continue;
-    if (!state.showSolid && item.cat === 2 && (item.code === 18 || item.code === 22 || item.code === 31)) continue;
-    if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
-    if (!drawObjectIcon(item, ex, ey)) {
-      drawPlaceholder(item, ex, ey, 1);
-    }
-    // 缩得很小时物件图标只剩几个像素，补一个分类色小方块保证可见（奖励/景物尤其明显）
-    if (scale < 0.35 && !state.exportMode && (item.cat === 1 || item.cat === 3)) {
-      const size = Math.max(7 / scale, 6);
-      ctx.fillStyle = categoryColor(item.cat);
-      ctx.globalAlpha = 0.95;
-      ctx.fillRect(
-        Math.floor(ex / CELL) * CELL + CELL / 2 - size / 2,
-        Math.floor(ey / CELL) * CELL + CELL / 2 - size / 2,
-        size, size,
-      );
-      ctx.globalAlpha = 1;
-    }
-    if (item === state.selected) {
-      ctx.strokeStyle = canvasColors().accent;
-      ctx.lineWidth = 2 / state.view.scale;
-      ctx.setLineDash([6 / state.view.scale, 4 / state.view.scale]);
-      ctx.strokeRect(Math.floor(ex / CELL) * CELL + 1, Math.floor(ey / CELL) * CELL + 1, CELL - 2, CELL - 2);
-      ctx.setLineDash([]);
-    }
-  }
-  drawPipeOverlays(lv, vx, vy, viewW, viewH, margin);
-  drawRegionOverlays(lv, vx, vy, viewW, viewH, margin);
-  if (state.accurate && !state.exportMode) {
-    const acc = state.accurate;
-    let rect = null;
-    if (acc.part === 'pipeExit') rect = { x: acc.item.exitX, y: acc.item.exitY };
-    else if (acc.part === 'range') rect = regionHandleRect(acc.item);
-    else if (acc.item.cat === 4) { const p = pipeEditorPos(acc.item); rect = { x: p.x, y: p.y }; }
-    else { const [ex, ey] = toEditor(acc.item.cat, acc.item.code, acc.item.x, acc.item.y); rect = { x: ex, y: ey }; }
-    if (rect) {
-      ctx.save();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2 / state.view.scale;
-      ctx.setLineDash([4 / state.view.scale, 3 / state.view.scale]);
-      ctx.strokeRect(rect.x + 1.5, rect.y + 1.5, CELL - 3, CELL - 3);
-      ctx.restore();
-    }
-  }
+}
+
+function drawSelectionHighlight(lv) {
+  const item = state.selected;
+  if (!item) return;
+  let ex, ey;
+  if (item.cat === 4) { const p = pipeEditorPos(item); ex = p.x; ey = p.y; }
+  else [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+  ctx.strokeStyle = canvasColors().accent;
+  ctx.lineWidth = 2 / state.view.scale;
+  ctx.setLineDash([6 / state.view.scale, 4 / state.view.scale]);
+  ctx.strokeRect(Math.floor(ex / CELL) * CELL + 1, Math.floor(ey / CELL) * CELL + 1, CELL - 2, CELL - 2);
+  ctx.setLineDash([]);
+}
+
+function drawAccurateHighlight() {
+  if (!state.accurate || state.exportMode) return;
+  const acc = state.accurate;
+  let rect = null;
+  if (acc.part === 'pipeExit') rect = { x: acc.item.exitX, y: acc.item.exitY };
+  else if (acc.part === 'range') rect = regionHandleRect(acc.item);
+  else if (acc.item.cat === 4) { const p = pipeEditorPos(acc.item); rect = { x: p.x, y: p.y }; }
+  else { const [ex, ey] = toEditor(acc.item.cat, acc.item.code, acc.item.x, acc.item.y); rect = { x: ex, y: ey }; }
+  if (!rect) return;
+  ctx.save();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2 / state.view.scale;
+  ctx.setLineDash([4 / state.view.scale, 3 / state.view.scale]);
+  ctx.strokeRect(rect.x + 1.5, rect.y + 1.5, CELL - 3, CELL - 3);
+  ctx.restore();
 }
 
 /** 鱼 / 流体控制区域的尾端手柄（编辑坐标；越界时按 GM8 o_range_end 规则夹取） */
@@ -3939,6 +4566,7 @@ function completePipeWizard() {
 function handleRightClick(cx, cy) {
   const lv = state.level;
   if (!lv) return;
+  if (state.deleteMode) { deleteModeClear(cx, cy); return; }
   if (state.pipeWizard) { cancelPipeWizard(); return; }
   if (state.accurate) endAccurateMove();
   const tool = state.tool;
@@ -3981,6 +4609,16 @@ function handleRightClick(cx, cy) {
     }
     if (target) deleteItem(target);
   }
+}
+
+/** EDIT-06 超级删除：清空格内地形与所有物件（含同格 SOLID/SEALER；通道编号实时重排） */
+function deleteModeClear(cx, cy) {
+  const lv = state.level;
+  if (!lv) return;
+  const list = itemsInCell(cx, cy);
+  const oldCell = lv.cell(cx, cy);
+  if (!list.length && oldCell === 0) return;
+  removeItemsAndSetCell(list, cx, cy, 0, t('cmd.deleteMode'));
 }
 
 /** 镜头控制元件（标记 34）的终点坐标：extra = endX(4) + endY(4)，与起点同为存档坐标 */
@@ -4030,7 +4668,10 @@ function drawObjectIcon(item, ex, ey, alphaOverride) {
     ctx.globalAlpha = prev;
     return true;
   }
-  const icon = iconFor(item.cat, code);
+  const icon = iconFor(item.cat, code, {
+    color: (code === 27 || code === 28 || code === 29) ? (Number((item.extra || '')[0]) || 0) : 0,
+    assist: state.colorAssist,
+  });
   if (!icon) return false;
   const img = getImage(icon.bank, icon.frame);
   if (!img || !img.ok) return false;
@@ -4093,7 +4734,10 @@ function drawHover(lv) {
     ctx.lineWidth = 1.5 / scale;
     ctx.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
   } else if (state.tool.kind === 'object') {
-    const pseudo = { cat: state.tool.cat, code: state.tool.code, x: 0, y: 0 };
+    const pseudo = {
+      cat: state.tool.cat, code: state.tool.code, x: 0, y: 0,
+      extra: buildToolExtra(state.tool.cat, state.tool.code),
+    };
     const [ex, ey] = [cx * CELL, cy * CELL];
     ctx.globalAlpha = 0.55;
     if (!drawObjectIcon(pseudo, ex, ey, 0.55)) {
@@ -4106,9 +4750,106 @@ function drawHover(lv) {
   }
 }
 
+let scrollbarEls = null;
+
+function ensureScrollbars() {
+  if (scrollbarEls) return scrollbarEls;
+  if (!stage) return null;
+  const h = document.createElement('div');
+  h.className = 'stage-scrollbar scroll-h';
+  const ht = document.createElement('div');
+  ht.className = 'scroll-thumb';
+  h.appendChild(ht);
+  const v = document.createElement('div');
+  v.className = 'stage-scrollbar scroll-v';
+  const vt = document.createElement('div');
+  vt.className = 'scroll-thumb';
+  v.appendChild(vt);
+  stage.appendChild(h);
+  stage.appendChild(v);
+  scrollbarEls = { h, ht, v, vt };
+  const startDrag = (axis, thumb, track) => (ev) => {
+    if (!state.level || ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const lv = state.level;
+    const scale = state.view.scale;
+    const viewW = stage.clientWidth / scale;
+    const viewH = stage.clientHeight / scale;
+    const total = axis === 'h' ? lv.width : lv.height;
+    const view = axis === 'h' ? viewW : viewH;
+    if (total <= view + 0.5) return;
+    const scrollable = total - view;
+    const trackRect = track.getBoundingClientRect();
+    const thumbRect = thumb.getBoundingClientRect();
+    const trackLen = axis === 'h' ? trackRect.width : trackRect.height;
+    const thumbLen = axis === 'h' ? thumbRect.width : thumbRect.height;
+    const maxThumb = Math.max(1, trackLen - thumbLen);
+    const startClient = axis === 'h' ? ev.clientX : ev.clientY;
+    const startView = axis === 'h' ? state.view.x : state.view.y;
+    const onMove = (ev2) => {
+      const cur = axis === 'h' ? ev2.clientX : ev2.clientY;
+      const ratio = (cur - startClient) / maxThumb;
+      const nv = Math.max(0, Math.min(scrollable, startView + ratio * scrollable));
+      if (axis === 'h') state.view.x = nv; else state.view.y = nv;
+      requestRender();
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      stage.classList.remove('dragging-scroll');
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    stage.classList.add('dragging-scroll');
+    try { thumb.setPointerCapture(ev.pointerId); } catch { /* synthetic */ }
+  };
+  ht.addEventListener('pointerdown', startDrag('h', ht, h));
+  vt.addEventListener('pointerdown', startDrag('v', vt, v));
+  return scrollbarEls;
+}
+
+function updateScrollbars() {
+  const els = scrollbarEls || ensureScrollbars();
+  if (!els) return;
+  const lv = state.level;
+  if (!lv) { els.h.classList.add('hidden'); els.v.classList.add('hidden'); return; }
+  const scale = state.view.scale;
+  const viewW = stage.clientWidth / scale;
+  const viewH = stage.clientHeight / scale;
+  const showH = lv.width > viewW + 0.5;
+  const showV = lv.height > viewH + 0.5;
+  els.h.classList.toggle('hidden', !showH);
+  els.v.classList.toggle('hidden', !showV);
+  const trackW = Math.max(20, stage.clientWidth - (showV ? 16 : 0) - 16);
+  const trackH = Math.max(20, stage.clientHeight - (showH ? 16 : 0) - 16);
+  els.h.style.width = trackW + 'px';
+  els.v.style.height = trackH + 'px';
+  if (showH) {
+    const frac = Math.max(0.05, Math.min(1, viewW / lv.width));
+    const tw = Math.max(24, Math.round(trackW * frac));
+    els.ht.style.width = tw + 'px';
+    const maxX = lv.width - viewW;
+    const pos = maxX > 1e-6 ? Math.max(0, Math.min(1, state.view.x / maxX)) : 0;
+    els.ht.style.left = Math.round((trackW - tw) * pos) + 'px';
+  }
+  if (showV) {
+    const frac = Math.max(0.05, Math.min(1, viewH / lv.height));
+    const th = Math.max(24, Math.round(trackH * frac));
+    els.vt.style.height = th + 'px';
+    const maxY = lv.height - viewH;
+    const pos = maxY > 1e-6 ? Math.max(0, Math.min(1, state.view.y / maxY)) : 0;
+    els.vt.style.top = Math.round((trackH - th) * pos) + 'px';
+  }
+}
+
 function loop(now) {
   const tNow = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
   if (state.accurate) updateAccurateHold(tNow);
+  if (state.scrollKeys.size && !state.accurate && !state.modalOpen && !state.regionDrag && !state.panning) applyScrollStep();
+  if (state.level && stepBackgroundAnimation(tNow)) requestRender();
   if (state.fitPending && stage.clientWidth > 40) fitView();
   if (state.needsRender) {
     state.needsRender = false;
@@ -4145,9 +4886,34 @@ function endStroke() {
   const lv = state.level;
   const changes = [...stroke.changes.entries()];
   const redos = [...stroke.redo.entries()];
+  const added = [];
+  if (state.autosolid && state.tool && state.tool.kind === 'block' && state.tool.id > 0) {
+    for (const [k, v] of redos) {
+      if (!v) continue;
+      const [cx, cy] = k.split(',').map(Number);
+      const exists = lv.items.some((it) => {
+        if (it.cat !== 2 || it.code !== 18) return false;
+        const c = itemEditorCell(it);
+        return c && c[0] === cx && c[1] === cy;
+      });
+      if (exists) continue;
+      const [sx, sy] = toStored(2, 18, cx * CELL, cy * CELL);
+      added.push(lv.addItem({ cat: 2, code: 18, x: sx, y: sy, extra: '', raw: '', dirty: true }));
+    }
+  }
   pushCommand(t('cmd.paint'),
-    () => { for (const [k, v] of changes) { const [x, y] = k.split(',').map(Number); lv.setCell(x, y, v); } afterMutation(); },
-    () => { for (const [k, v] of redos) { const [x, y] = k.split(',').map(Number); lv.setCell(x, y, v); } afterMutation(); });
+    () => {
+      for (const [k, v] of changes) { const [x, y] = k.split(',').map(Number); lv.setCell(x, y, v); }
+      for (const it of added) { if (state.selected === it) state.selected = null; lv.removeItem(it); }
+      afterMutation();
+      if (added.length) buildItemPane();
+    },
+    () => {
+      for (const it of added) { if (!lv.items.includes(it)) lv.addItem(it); }
+      for (const [k, v] of redos) { const [x, y] = k.split(',').map(Number); lv.setCell(x, y, v); }
+      afterMutation();
+      if (added.length) buildItemPane();
+    });
   afterMutation();
 }
 
@@ -4167,6 +4933,10 @@ function placeObject(cat, code, cx, cy, opts = {}) {
   const lv = state.level;
   if (!isValidPlaceableObject(cat, code)) {
     toast(t('toast.placeInvalid'), true);
+    return null;
+  }
+  if (cat === 2 && code === 22 && cy !== 0) {
+    if (!opts.quiet) toast(t('toast.sealerTopOnly'), true);
     return null;
   }
   const editorX = cx * CELL;
@@ -4218,6 +4988,7 @@ function toggleEraser() {
     state.tool = { kind: 'eraser' };
     updateStatus(t('toast.pickEraser'));
   }
+  markToolSelected();
   updateEraserButtons();
   renderPalette();
   requestRender();
@@ -4234,6 +5005,7 @@ function pickAt(cx, cy) {
       return;
     }
     state.tool = { kind: 'object', cat: it.cat, code: it.code };
+    markToolSelected();
     if (it.cat === 2 && (it.code === 18 || it.code === 22 || it.code === 31) && !state.showSolid) setShowSolid(true);
     renderPalette();
       updateStatus(t('toast.pickedObj', { label: itemDisplayName(it.cat, it.code) }));
@@ -4243,6 +5015,7 @@ function pickAt(cx, cy) {
   const id = state.level.cell(cx, cy);
   if (id > 0) {
     state.tool = { kind: 'block', id };
+    markToolSelected();
     state.page = pageOfBlock(id);
     renderPalette();
       updateStatus(t('toast.pickedBlock', { label: blockDisplayName(id) }));
@@ -4541,7 +5314,7 @@ function commitPendingClick(pending) {
     paintCell(pending.cx, pending.cy, pending.id);
     if (!state.pointerDown) endStroke();
   } else if (pending.kind === 'object') {
-    placeObject(pending.cat, pending.code, pending.cx, pending.cy);
+    placeObject(pending.cat, pending.code, pending.cx, pending.cy, { extra: pending.extra || '' });
   }
 }
 
@@ -4590,6 +5363,7 @@ canvas.addEventListener('pointerdown', (e) => {
   state.mouseWorld = { x: world.x, y: world.y };
 
   if (e.button === 1 || state.spaceDown || (e.button === 2 && e.altKey)) {
+    if (e.button === 1 && !state.spaceDown) state.middleClick = { x: e.clientX, y: e.clientY, moved: false };
     state.panning = { x: e.clientX, y: e.clientY, vx: state.view.x, vy: state.view.y };
     canvas.classList.add('panning');
     return;
@@ -4597,6 +5371,8 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button === 0) {
     state.pointerDown = true;
     if (e.altKey) { pickAt(cx, cy); return; }
+    const readyNow = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    if (state.toolReadyAt && readyNow < state.toolReadyAt) return;
     if (state.tool.kind === 'pipe') {
       if (state.accurate) endAccurateMove();
       handlePipeLeftClick(cx, cy);
@@ -4640,7 +5416,10 @@ canvas.addEventListener('pointerdown', (e) => {
       state.lastPointerDown = { time: now, cx, cy, pointerId: e.pointerId };
       if (cellItems.length) {
         if (state.tool.kind === 'block') scheduleClickEdit({ kind: 'block', id: state.tool.id }, cx, cy);
-        else scheduleClickEdit({ kind: 'object', cat: state.tool.cat, code: state.tool.code }, cx, cy);
+        else scheduleClickEdit({
+          kind: 'object', cat: state.tool.cat, code: state.tool.code,
+          extra: buildToolExtra(state.tool.cat, state.tool.code),
+        }, cx, cy);
         return;
       }
     }
@@ -4648,7 +5427,9 @@ canvas.addEventListener('pointerdown', (e) => {
       beginStroke();
       paintCell(cx, cy, state.tool.id);
     } else if (state.tool.kind === 'object') {
-      placeObject(state.tool.cat, state.tool.code, cx, cy);
+      placeObject(state.tool.cat, state.tool.code, cx, cy, {
+        extra: buildToolExtra(state.tool.cat, state.tool.code),
+      });
     }
   } else if (e.button === 2) {
     handleRightClick(cx, cy);
@@ -4679,6 +5460,9 @@ canvas.addEventListener('pointermove', (e) => {
   if (state.pinch) return;
   if (e.pointerType === 'touch' && state.touchGestureSuppressed) return;
   if (state.panning) {
+    if (state.middleClick && Math.hypot(e.clientX - state.middleClick.x, e.clientY - state.middleClick.y) > 3) {
+      state.middleClick.moved = true;
+    }
     const s = state.view.scale;
     state.view.x = state.panning.vx - (e.clientX - state.panning.x) / s;
     state.view.y = state.panning.vy - (e.clientY - state.panning.y) / s;
@@ -4721,7 +5505,10 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (state.stroke && state.tool.kind === 'block') {
     paintCell(cx, cy, state.tool.id);
   } else if (state.tool.kind === 'object' && (e.buttons & 1) && !e.altKey) {
-    placeObject(state.tool.cat, state.tool.code, cx, cy, { quiet: true });
+    placeObject(state.tool.cat, state.tool.code, cx, cy, {
+      quiet: true,
+      extra: buildToolExtra(state.tool.cat, state.tool.code),
+    });
   }
 });
 
@@ -4737,6 +5524,8 @@ function endPointer(e) {
     state.pointerDown = false;
   }
   if (state.pinch) return;
+  const middleClick = e && e.type === 'pointerup' && state.middleClick && !state.middleClick.moved && state.panning;
+  state.middleClick = null;
   if (state.panning) {
     state.panning = null;
     canvas.classList.remove('panning');
@@ -4744,6 +5533,7 @@ function endPointer(e) {
   state.eraserCell = null;
   state.suppressClick = false;
   endStroke();
+  if (middleClick) performMiddleClickAction();
 }
 
 canvas.addEventListener('pointerup', (e) => {
@@ -4781,6 +5571,10 @@ canvas.addEventListener('pointerleave', () => {
 
 canvas.addEventListener('wheel', (e) => {
   if (!state.level) return;
+  if (e.altKey) {
+    const handled = adjustToolVariant(e.deltaY > 0 ? 1 : -1);
+    if (handled) { e.preventDefault(); return; }
+  }
   e.preventDefault();
   const world = screenToWorld(e.clientX, e.clientY);
   const factor = Math.exp(-e.deltaY * 0.0015);
@@ -4925,7 +5719,7 @@ function initSidebarPrefs() {
 }
 
 function onLangChange() {
-  document.title = t('app.title');
+  updateDocumentTitle();
   updateThemeButton();
   buildLevelPane();
   buildEditorPane();
@@ -4945,6 +5739,10 @@ document.querySelectorAll('#palette-tabs button').forEach((b) => {
     renderPalette();
   };
 });
+$('#palette').addEventListener('wheel', (e) => {
+  const handled = adjustToolVariant(e.deltaY > 0 ? 1 : -1);
+  if (handled) e.preventDefault();
+}, { passive: false });
 document.querySelectorAll('#right-tabs button').forEach((b) => {
   b.onclick = () => {
     document.querySelectorAll('#right-tabs button').forEach((x) => x.classList.toggle('active', x === b));
@@ -4967,15 +5765,20 @@ stage.addEventListener('drop', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  if (state.modalOpen) {
+    if ((e.key || '').toLowerCase() === 'f8' && state.bgmAudio) { e.preventDefault(); toggleBgmPreviewPause(); }
+    return;
+  }
   const tag = (e.target.tagName || '').toLowerCase();
   const inField = tag === 'input' || tag === 'textarea' || tag === 'select';
   const ctrl = e.ctrlKey || e.metaKey;
-  const key = e.key.toLowerCase();
+  const key = (e.key || '').toLowerCase();
 
   if (ctrl && key === 'z') {
     // 文本框里保留原生撤销；数字框/下拉/按钮等仍交给编辑器撤销
     if (tag === 'textarea' || (tag === 'input' && (e.target.type === 'text' || e.target.type === 'search'))) return;
     e.preventDefault();
+    if (state.waterSession) finishWaterSession();
     if (e.shiftKey) redo(); else undo();
     return;
   }
@@ -4987,6 +5790,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (ctrl && key === 's') {
     e.preventDefault();
+    if (state.waterSession) finishWaterSession();
     if (e.shiftKey) saveLevel(state.compressSave ? 'gzip' : 'smwl-plain', { saveAs: true });
     else saveCurrent();
     return;
@@ -4997,6 +5801,21 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (inField) return;
+  if (key === 'f10') {
+    e.preventDefault();
+    openWaterDialog();
+    return;
+  }
+  if (e.key === 'Delete') {
+    e.preventDefault();
+    if (!e.repeat) requestToggleDeleteMode();
+    return;
+  }
+  if (e.key === 'Backspace' && state.selected) {
+    e.preventDefault();
+    deleteItem(state.selected);
+    return;
+  }
   if (!ctrl && key === 'z') {
     if (!e.repeat) beginAccurateMove();
     return;
@@ -5019,8 +5838,34 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
+  if (!ctrl && !e.altKey) {
+    const wdelta = waterKeyDelta(e);
+    if (wdelta) {
+      e.preventDefault();
+      state.waterKeys.add(e.code);
+      applyWaterDelta(wdelta);
+      return;
+    }
+  }
+  const sdir = SCROLL_KEY_DIRS[e.code];
+  if (sdir && !ctrl && !e.altKey && !state.accurate && !state.spaceDown) {
+    if (e.shiftKey && sdir[2] === 'v') return;
+    e.preventDefault();
+    if (e.repeat) return;
+    state.scrollKeys.add(e.code);
+    applyScrollStep();
+    return;
+  }
+  if (e.key === 'PageUp' || e.key === 'PageDown') {
+    e.preventDefault();
+    if (!e.repeat) jumpCheckpoint(e.key === 'PageUp' ? -1 : 1);
+    return;
+  }
+  if (!ctrl && !e.altKey && key === 'q') {
+    toggleAutosolid();
+    return;
+  }
   if (e.code === 'Space') { state.spaceDown = true; canvas.classList.add('pan'); }
-  if (e.key === 'Delete' && state.selected) { e.preventDefault(); deleteItem(state.selected); }
   if (e.key === 'Escape') {
     if (state.regionDrag) { cancelRegionDrag(); return; }
     if (state.pipeWizard) { cancelPipeWizard(); return; }
@@ -5031,6 +5876,17 @@ window.addEventListener('keydown', (e) => {
   if (key === 'f7') { e.preventDefault(); openResizeDialog(); }
 });
 window.addEventListener('keyup', (e) => {
+  if (state.waterKeys.has(e.code)) {
+    state.waterKeys.delete(e.code);
+    if (state.waterKeys.size === 0) finishWaterSession();
+    e.preventDefault();
+    return;
+  }
+  if (state.scrollKeys.has(e.code)) {
+    state.scrollKeys.delete(e.code);
+    e.preventDefault();
+    return;
+  }
   if (e.key && e.key.toLowerCase() === 'z' && state.accurate) {
     endAccurateMove();
     return;
@@ -5051,6 +5907,10 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', () => {
   if (state.accurate) endAccurateMove();
   cancelRegionDrag();
+  if (state.scrollKeys) state.scrollKeys.clear();
+  if (state.waterSession) finishWaterSession();
+  state.waterKeys.clear();
+  state.middleClick = null;
   state.spaceDown = false;
   canvas.classList.remove('pan');
   cancelPendingClick();
@@ -5082,7 +5942,7 @@ initRenderPrefs();
 loadShowCodePref();
 applyStatic(document);
 initSidebarPrefs();
-document.title = t('app.title');
+updateDocumentTitle();
 updateThemeButton();
 buildLevelPane();
 buildEditorPane();

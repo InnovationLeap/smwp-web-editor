@@ -9,7 +9,7 @@ import {
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, toEditor, toStored, paletteCodes, isValidPlaceableObject } from '../js/items.js';
+import { readExtra, writeExtra, toEditor, toStored, paletteCodes, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
@@ -599,3 +599,30 @@ test('PAL-05 自定义音乐包按 ListConfig.ini 顺序排序并保留未列出
   const noCfg = orderCustomMusicFiles([{ name: 'z.mp3' }, { name: 'a.mp3' }, { name: 'x.txt' }]);
   assert.deepEqual(noCfg.map((f) => f.name), ['a.mp3', 'z.mp3']);
 });
+
+test('SET-06 ObjOffset 开关：NO 模式不套用偏移表，YES 恢复默认，序列化不写入该设置', async () => {
+  assert.equal(isObjectOffsetCorrected(), true);
+  assert.deepEqual(toStored(0, 1, 320, 160), [336, 176]);
+  assert.deepEqual(toEditor(0, 1, 336, 176), [320, 160]);
+  const file = path.join(FIXTURES, 'plain.smwl');
+  const { text } = await decodeLevelFile(new Uint8Array(fs.readFileSync(file)), file);
+  const lv = Level.parse(text, file);
+  try {
+    setObjectOffsetCorrection(false);
+    assert.equal(isObjectOffsetCorrected(), false);
+    assert.deepEqual(toToStoredIdentity(), [320, 160]);
+    assert.deepEqual(toEditor(0, 1, 336, 176), [336, 176]);
+    assert.equal(lv.serialize().includes('ObjOffset'), false);
+    assert.equal(lv.serialize().includes('objectoffset'), false);
+    assert.equal(lv.serialize(), text);
+    assert.equal(Level.parse(text, file).serialize(), text);
+  } finally {
+    setObjectOffsetCorrection(true);
+  }
+  assert.equal(isObjectOffsetCorrected(), true);
+  assert.deepEqual(toToStoredIdentity(), [336, 176]);
+});
+
+function toToStoredIdentity() {
+  return toStored(0, 1, 320, 160);
+}

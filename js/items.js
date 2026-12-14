@@ -45,14 +45,27 @@ export function loadOffset(cat, code) {
   return table[code] || [0, 0];
 }
 
+/** SET-06 ObjOffset（GM8 Game Config）：true = YES 套用坐标补正（默认），false = NO 不补正 */
+let objectOffsetCorrected = true;
+
+export function setObjectOffsetCorrection(on) {
+  objectOffsetCorrected = !!on;
+}
+
+export function isObjectOffsetCorrected() {
+  return objectOffsetCorrected;
+}
+
 /** 保存坐标 -> 编辑器坐标 */
 export function toEditor(cat, code, x, y) {
+  if (!objectOffsetCorrected) return [x, y];
   const [dx, dy] = loadOffset(cat, code);
   return [x - dx, y - dy];
 }
 
 /** 编辑器坐标 -> 保存坐标 */
 export function toStored(cat, code, x, y) {
+  if (!objectOffsetCorrected) return [x, y];
   const [dx, dy] = loadOffset(cat, code);
   return [x + dx, y + dy];
 }
@@ -75,10 +88,12 @@ export function itemName(cat, code) {
  * ax/ay 是 GM 绘制代码里的补正（draw_sprite(bank, frame, x+ax, y+ay)），
  * 实际贴图左上角 = x + ax - originX, y + ay - originY。
  */
-export function iconFor(cat, code) {
+export function iconFor(cat, code, opts = {}) {
   const M = globalThis.SMWP_MANIFEST || {};
   const banks = M.banks || {};
   const has = (name) => !!banks[name];
+  const color = Math.max(0, Math.min(7, Number(opts.color) || 0));
+  const assist = !!opts.assist;
   if (cat === 0) {
     if (code === 49 && has('s_flamegun')) return { bank: 's_flamegun', frame: 0, ax: 0, ay: 0 };
     if (has('s_enemiesbank')) return { bank: 's_enemiesbank', frame: Math.max(0, code - 1), ax: 16, ay: 32 };
@@ -90,6 +105,9 @@ export function iconFor(cat, code) {
     if (has('s_sceneriesbank')) return { bank: 's_sceneriesbank', frame: Math.max(0, code - 1), ax: 0, ay: 0 };
   }
   if (cat === 2) {
+    if (code === 27 && has('s_pointblock6')) return { bank: 's_pointblock6', frame: color + (assist ? 8 : 0), ax: 0, ay: 0, alpha: 1 };
+    if (code === 28 && has('s_yinyang')) return { bank: 's_yinyang', frame: 2 * color + 1 + (assist ? 16 : 0), ax: 0, ay: 0, alpha: 1 };
+    if (code === 29 && has('s_yinyang')) return { bank: 's_yinyang', frame: 2 * color + (assist ? 16 : 0), ax: 0, ay: 0, alpha: 1 };
     if (code >= 1 && code <= 16 && has('s_markersbank')) {
       return { bank: 's_markersbank', frame: code, ax: 0, ay: 0 };
     }
@@ -104,9 +122,6 @@ export function iconFor(cat, code) {
       24: ['s_onlyyou', 0, 0, 0, 0.45],
       25: ['s_platforms', 0, 0, 0, 1],
       26: ['s_pointblock5', 0, 0, 0, 1],
-      27: ['s_pointblock6', 0, 0, 0, 1],
-      28: ['s_yinyang', 1, 0, 0, 1],
-      29: ['s_yinyang', 0, 0, 0, 1],
       30: ['s_ice', 0, 0, 0, 0.8],
       31: ['s_ledge', 0, 0, 0, 0.45],
       32: ['s_waterchanger', 0, 0, 0, 1],
