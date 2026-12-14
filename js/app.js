@@ -7,12 +7,15 @@
 import {
   Level, HEADER_FIELDS, CURRENT_VERSION,
   decodeLevelFile, encodeLevelFile, validateLevel, formatIssue, decodeCoord,
+  blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
+  pipeEditorPos, pipeStoredY, sortedPassages,
 } from './level.js';
 import {
   paletteCodes, iconFor, itemName, codeLabel, toEditor, toStored,
-  extraFields, readExtra, writeExtra,
+  extraFields, readExtra, writeExtra, isValidPlaceableObject,
 } from './items.js';
 import { t, setLang, getLang, initLang, applyStatic } from './i18n.js';
+import { addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory } from './history.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const MANIFEST = window.SMWP_MANIFEST || { banks: {}, blockCells: {}, blockPages: [], names: {} };
@@ -39,6 +42,14 @@ const state = {
   fileName: '',
   encoding: 'utf-8',
   gzipped: false,
+  fileHandle: null,
+  savedToFile: null,
+  originalBytes: null,
+  originalName: '',
+  originalIsOld: false,
+  backupDone: false,
+  compressSave: true,
+  historyLimit: 5,
   tool: { kind: 'block', id: 1 },
   toolBeforeEraser: null,
   eraserCell: null,
@@ -61,6 +72,14 @@ const state = {
   spaceDown: false,
   touchPointers: new Map(),
   pinch: null,
+  pendingClick: null,
+  lastPointerDown: null,
+  pointerDown: false,
+  suppressClick: false,
+  touchGestureSuppressed: false,
+  mouseWorld: null,
+  accurate: null,
+  pipeWizard: null,
   needsRender: true,
 };
 
@@ -127,6 +146,8 @@ const PIXEL_CANVAS_KEY = 'smwp.pixelCanvas';
 const DRAW_BG_KEY = 'smwp.showBackground';
 const PANO_SOLID_KEY = 'smwp.panoramaSolid';
 const PANO_AUTOSCROLL_KEY = 'smwp.panoramaAutoscroll';
+const COMPRESS_SAVE_KEY = 'smwp.compressSave';
+const HISTORY_LIMIT_KEY = 'smwp.historyLimit';
 
 function initRenderPrefs() {
   try {
@@ -136,6 +157,29 @@ function initRenderPrefs() {
     if (b != null) state.showBackground = b !== '0';
     state.panoramaSolid = localStorage.getItem(PANO_SOLID_KEY) === '1';
     state.panoramaAutoscroll = localStorage.getItem(PANO_AUTOSCROLL_KEY) === '1';
+    state.compressSave = localStorage.getItem(COMPRESS_SAVE_KEY) !== '0';
+    const hl = localStorage.getItem(HISTORY_LIMIT_KEY);
+    if (hl != null && Number.isFinite(Number(hl))) state.historyLimit = Math.max(0, Math.min(50, Math.trunc(Number(hl))));
+  } catch { /* ignore */ }
+}
+
+function setCompressSave(on) {
+  state.compressSave = !!on;
+  try { localStorage.setItem(COMPRESS_SAVE_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+  const box = $('#ed-compress');
+  if (box) box.checked = state.compressSave;
+}
+
+async function setHistoryLimit(limit) {
+  const n = Math.max(0, Math.min(50, Math.trunc(Number(limit) || 0)));
+  state.historyLimit = n;
+  try { localStorage.setItem(HISTORY_LIMIT_KEY, String(n)); } catch { /* ignore */ }
+  const input = $('#ed-history-limit');
+  if (input) input.value = String(n);
+  try {
+    const removed = await pruneHistory(n);
+    if (removed > 0) toast(t('toast.historyPruned', { n: removed }));
+    if (typeof renderHistoryList === 'function') renderHistoryList();
   } catch { /* ignore */ }
 }
 
@@ -318,6 +362,7 @@ function undo() {
   if (!cmd) { toast(t('toast.undoNothing')); return; }
   cmd.undoFn();
   state.redo.push(cmd);
+  updateUndoButtons();
   afterMutation();
   toast(t('toast.undo', { label: cmd.label || t('tab.level') }));
 }
@@ -327,6 +372,7 @@ function redo() {
   if (!cmd) { toast(t('toast.redoNothing')); return; }
   cmd.redoFn();
   state.undo.push(cmd);
+  updateUndoButtons();
   afterMutation();
   toast(t('toast.redo', { label: cmd.label || t('tab.level') }));
 }
@@ -344,7 +390,112 @@ function afterMutation() {
   state.level && (state.level.dirty = true);
   requestRender();
   refreshCheck();
+  updateLevelInfo();
   updateStatus();
+}
+
+/* ------------------------------------------------------------------ */
+/* 模态对话框                                                           */
+/* ------------------------------------------------------------------ */
+
+function ensureModalRoot() {
+  let root = $('#modal');
+  if (root) return root;
+  root = document.createElement('div');
+  root.id = 'modal';
+  root.className = 'modal hidden';
+  root.innerHTML = '<div class="modal-card" role="dialog" aria-modal="true"><h3 id="modal-title"></h3><div id="modal-body"></div><div id="modal-actions" class="modal-actions"></div></div>';
+  document.body.appendChild(root);
+  return root;
+}
+
+/** 打开通用模态框；actions: [{label, kind, onClick}]（onClick 返回 false 时不自动关闭） */
+function openModal({ title, body = '', actions = [], dismissible = true, onDismiss = null, wide = false } = {}) {
+  const root = ensureModalRoot();
+  const card = root.querySelector('.modal-card');
+  card.className = 'modal-card' + (wide ? ' wide' : '');
+  const titleEl = root.querySelector('#modal-title');
+  const bodyEl = root.querySelector('#modal-body');
+  const actionsEl = root.querySelector('#modal-actions');
+  titleEl.textContent = title || '';
+  bodyEl.innerHTML = '';
+  if (typeof body === 'string') bodyEl.innerHTML = body;
+  else if (body) bodyEl.appendChild(body);
+  actionsEl.innerHTML = '';
+  let closed = false;
+  const onKey = (e) => {
+    if (e.key === 'Escape' && dismissible) {
+      e.preventDefault();
+      e.stopPropagation();
+      dismiss();
+    } else if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && actions.length) {
+      const primary = actionsEl.querySelector('button.primary') || actionsEl.querySelector('button');
+      if (primary) { e.preventDefault(); primary.click(); }
+    }
+  };
+  const onBackdrop = (e) => { if (e.target === root && dismissible) dismiss(); };
+  const close = (result) => {
+    if (closed) return;
+    closed = true;
+    root.classList.add('hidden');
+    document.removeEventListener('keydown', onKey, true);
+    root.removeEventListener('mousedown', onBackdrop);
+  };
+  const dismiss = () => {
+    if (closed) return;
+    if (onDismiss) onDismiss();
+    close();
+  };
+  for (const action of actions) {
+    const btn = document.createElement('button');
+    btn.textContent = action.label;
+    if (action.kind === 'primary') btn.className = 'primary';
+    if (action.kind === 'danger') btn.className = 'danger';
+    if (action.id) btn.id = action.id;
+    btn.onclick = () => {
+      const ret = action.onClick ? action.onClick() : undefined;
+      if (ret !== false) close();
+    };
+    actionsEl.appendChild(btn);
+  }
+  root.classList.remove('hidden');
+  root.addEventListener('mousedown', onBackdrop);
+  document.addEventListener('keydown', onKey, true);
+  const modal = { root, body: bodyEl, actions: actionsEl, close, dismiss };
+  requestAnimationFrame(() => {
+    const el = root.querySelector('input, select, textarea, button.primary, button');
+    if (el) { try { el.focus(); } catch { /* ignore */ } }
+  });
+  return modal;
+}
+
+function confirmModal(message, opts = {}) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    let modal = null;
+    modal = openModal({
+      title: opts.title || t('modal.confirm'),
+      body: '<p class="modal-text">' + escapeHtml(message) + '</p>',
+      actions: [
+        { label: opts.cancelLabel || t('ui.cancel'), onClick: () => { finish(false); modal.close(); } },
+        { label: opts.okLabel || t('ui.ok'), kind: opts.danger ? 'danger' : 'primary', onClick: () => { finish(true); modal.close(); } },
+      ],
+      onDismiss: () => finish(false),
+    });
+  });
+}
+
+function isDirtyLevel() {
+  return !!(state.level && state.level.dirty);
+}
+
+async function confirmDiscard(actionLabel) {
+  if (!isDirtyLevel()) return true;
+  return confirmModal(t('confirm.discard', { action: actionLabel }), {
+    okLabel: t('confirm.discardOk'),
+    danger: true,
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -361,21 +512,34 @@ async function loadFromFile(file) {
   }
 }
 
-async function loadBytes(bytes, name) {
+async function loadBytes(bytes, name, { fileHandle = null } = {}) {
   try {
-    const { text, encoding, gzipped } = await decodeLevelFile(bytes, name);
+    const copy = bytes instanceof Uint8Array ? bytes.slice() : new Uint8Array(bytes);
+    const { text, encoding, gzipped } = await decodeLevelFile(copy, name);
     const level = Level.parse(text, name);
+    cancelPendingClick();
     state.level = level;
     state.level.encoding = encoding;
     state.fileName = name;
     state.encoding = encoding;
     state.gzipped = gzipped;
+    state.fileHandle = fileHandle || null;
+    state.savedToFile = null;
+    state.originalBytes = copy;
+    state.originalName = name;
+    const ver = level.settings.has('version') ? Number(level.settings.get('version').value) : null;
+    state.originalIsOld = ver == null || !Number.isFinite(ver) || ver <= 1712;
+    state.backupDone = false;
     state.selected = null;
     state.undo = [];
     state.redo = [];
     state.page = 0;
     state.tool = { kind: 'block', id: 1 };
     state.hover = { cx: -1, cy: -1 };
+    state.lastPointerDown = null;
+    state.suppressClick = false;
+    state.pipeWizard = null;
+    state.accurate = null;
     $('#hint').classList.add('hidden');
     fitView();
     buildLevelPane();
@@ -389,44 +553,37 @@ async function loadBytes(bytes, name) {
       fmt: t(gzipped ? 'fmt.gzip' : 'fmt.plain'),
       enc: encoding === 'gb18030' ? t('enc.gb18030') : t('enc.utf8'),
     }));
+    return true;
   } catch (err) {
     console.error(err);
     toast(t('toast.openFailed', { msg: err.message }), true);
+    return false;
   }
-}
-
-function blankLevelText(width = 3200, height = 480) {
-  const cols = Math.floor(width / 32) + 1;
-  const rows = Math.floor(height / 32) + 1;
-  const gridRow = '00'.repeat(cols);
-  const light = '0'.repeat(70);
-  const lines = [
-    String(width), String(height), 'New Level', '', '600', '5', '5', '800', '0', '1',
-    'BlocksDataStart',
-    ...Array.from({ length: rows }, () => gridRow),
-    'BlocksEnd',
-    'modifiedmov=1', 'rotodisclay=0', 'layerord=2', 'lava=0', 'auto=0',
-    'T1=0', 'T2=-64', 'velocity=1', 'delay=0',
-    'advswitch=0', 'fastretry=0', 'MFbeet=1', 'celeste=1', 'pipeout=0', 'fastpass=0',
-    'huddisplay=0', 'rainy=0', 'fallingstars=0', 'snowy=0', 'thunder=0', 'windy=0',
-    'darkness=0', 'brightness=0', `lightobject=${light}`, 'topdeath=0', 'stunblock=0',
-    `version=${CURRENT_VERSION}`,
-  ];
-  return lines.join('\r\n') + '\r\n';
 }
 
 function newLevel() {
   try {
+    cancelPendingClick();
     const level = Level.parse(blankLevelText(), 'New Level.smwl');
     state.level = level;
     state.fileName = 'New Level.smwl';
     state.encoding = 'utf-8';
     state.gzipped = true;
+    state.fileHandle = null;
+    state.savedToFile = null;
+    state.originalBytes = null;
+    state.originalName = '';
+    state.originalIsOld = false;
+    state.backupDone = false;
     state.selected = null;
     state.undo = [];
     state.redo = [];
     state.page = 0;
     state.tool = { kind: 'block', id: 1 };
+    state.lastPointerDown = null;
+    state.suppressClick = false;
+    state.pipeWizard = null;
+    state.accurate = null;
     $('#hint').classList.add('hidden');
     fitView();
     buildLevelPane();
@@ -439,6 +596,37 @@ function newLevel() {
   } catch (err) {
     toast(t('toast.openFailed', { msg: err.message }), true);
   }
+}
+
+async function requestNewLevel() {
+  if (!(await confirmDiscard(t('action.new')))) return;
+  newLevel();
+}
+
+function loadFromHandle(handle) {
+  return handle.getFile().then((file) => file.arrayBuffer()).then((buf) => loadBytes(new Uint8Array(buf), handle.name, { fileHandle: handle }));
+}
+
+/** 打开按钮：优先 File System Access API（保留可写句柄），否则回退隐藏 file input */
+async function requestOpenLevel() {
+  if (!(await confirmDiscard(t('action.open')))) return;
+  if (typeof window.showOpenFilePicker === 'function') {
+    try {
+      const handles = await window.showOpenFilePicker({
+        multiple: false,
+        types: [{
+          description: t('open.fileType'),
+          accept: { 'application/octet-stream': ['.smwl', '.mfl', '.smwlx'] },
+        }],
+      });
+      if (handles && handles[0]) await loadFromHandle(handles[0]);
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      console.warn('showOpenFilePicker failed; falling back to file input', err);
+    }
+  }
+  $('#file-input').click();
 }
 
 /* ------------------------------------------------------------------ */
@@ -461,17 +649,122 @@ function downloadBytes(name, bytes, mime = 'application/octet-stream') {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-async function saveLevel(compress = true) {
-  if (!state.level) { toast(t('toast.noLevel'), true); return; }
-  const text = state.level.serialize();
-  const bytes = await encodeLevelFile(text, { compress });
-  const name = `${baseName()}${compress ? '.smwl' : '.smwlx'}`;
-  downloadBytes(name, bytes);
-  toast(t('toast.saved', {
-    name,
-    bytes: bytes.length,
-    kind: t(compress ? 'fmt.gzip' : 'fmt.plain'),
-  }));
+function normalizeSaveMode(mode) {
+  if (mode === false) return 'smwlx';
+  if (mode === true || mode == null) return 'gzip';
+  if (mode === 'gzip' || mode === 'smwl-plain' || mode === 'smwlx') return mode;
+  return 'gzip';
+}
+
+function saveModeExtension(mode) {
+  return mode === 'smwlx' ? '.smwlx' : '.smwl';
+}
+
+function shouldBackupOld() {
+  return !!(state.level && state.originalIsOld && !state.backupDone && state.originalBytes && state.originalBytes.length);
+}
+
+function backupOriginalIfNeeded() {
+  if (!shouldBackupOld()) return null;
+  const base = state.originalName || state.fileName || 'untitled.smwl';
+  const backupName = base + '.bak.smwl';
+  downloadBytes(backupName, state.originalBytes);
+  state.backupDone = true;
+  return backupName;
+}
+
+function recordSaveHistory(name, bytes, format) {
+  if (state.historyLimit <= 0) return;
+  addHistoryEntry({ name, format, bytes, limit: state.historyLimit })
+    .then(() => { if (typeof renderHistoryList === 'function') renderHistoryList(); })
+    .catch((err) => console.warn('save history unavailable:', err));
+}
+
+/** 保存/导出关卡。
+ * mode: 'gzip'（压缩 .smwl）| 'smwl-plain'（明文 .smwl，压缩关闭时）| 'smwlx'（明文 .smwlx）
+ * 兼容旧调用：true= gzip，false= smwlx。
+ * 优先 File System Access API 写回已选文件；不可用时回退浏览器下载。
+ */
+async function saveLevel(mode = 'gzip', { saveAs = false } = {}) {
+  if (!state.level) { toast(t('toast.noLevel'), true); return false; }
+  mode = normalizeSaveMode(mode);
+  if (state.saving) return false;
+  state.saving = true;
+  try {
+    const text = state.level.serialize();
+    const bytes = await encodeLevelFile(text, { compress: mode === 'gzip' });
+    const ext = saveModeExtension(mode);
+    const kind = t(mode === 'gzip' ? 'fmt.gzip' : 'fmt.plain');
+    let wrote = false;
+    let name = '';
+    let backupName = null;
+    let handle = state.fileHandle;
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        if (saveAs || !handle) {
+          handle = await window.showSaveFilePicker({
+            suggestedName: baseName() + ext,
+            types: [{
+              description: t('save.fileType'),
+              accept: { 'application/octet-stream': [ext] },
+            }],
+          });
+        }
+        if (handle) {
+          if (typeof handle.queryPermission === 'function') {
+            let perm = await handle.queryPermission({ mode: 'readwrite' });
+            if (perm !== 'granted' && typeof handle.requestPermission === 'function') {
+              perm = await handle.requestPermission({ mode: 'readwrite' });
+            }
+            if (perm !== 'granted') throw new DOMException('write permission denied', 'NotAllowedError');
+          }
+          backupName = backupOriginalIfNeeded();
+          const writable = await handle.createWritable();
+          await writable.write(bytes);
+          await writable.close();
+          state.fileHandle = handle;
+          wrote = true;
+          name = handle.name || (baseName() + ext);
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return false;
+        console.warn('File System Access save failed; falling back to download', err);
+        if (wrote) throw err;
+        handle = null;
+      }
+    }
+    if (!wrote) {
+      state.fileHandle = null;
+      name = baseName() + ext;
+      backupName = backupOriginalIfNeeded();
+      downloadBytes(name, bytes);
+    }
+    state.fileName = name;
+    state.gzipped = mode === 'gzip';
+    state.encoding = 'utf-8';
+    state.savedToFile = wrote;
+    state.level.dirty = false;
+    updateLevelInfo();
+    updateStatus();
+    recordSaveHistory(name, bytes, mode);
+    const backupNote = backupName ? ' · ' + t('toast.backup', { name: backupName }) : '';
+    if (wrote) {
+      toast(t('toast.savedFile', { name, bytes: bytes.length, kind }) + backupNote);
+    } else {
+      toast(t('toast.saved', { name, bytes: bytes.length, kind }) + backupNote);
+    }
+    return true;
+  } catch (err) {
+    console.error(err);
+    toast(t('toast.saveFailed', { msg: err.message }), true);
+    return false;
+  } finally {
+    state.saving = false;
+  }
+}
+
+function saveCurrent() {
+  return saveLevel(state.compressSave ? 'gzip' : 'smwl-plain');
 }
 
 function exportJson() {
@@ -1146,6 +1439,8 @@ function renderPalette() {
       cell.title = blockDisplayName(id);
       cell.onclick = () => {
         state.tool = { kind: 'block', id };
+        state.pipeWizard = null;
+        state.accurate = null;
         renderPalette();
         updateStatus(t('toast.pickBlock', { label: blockDisplayName(id) }));
         closeDrawersOnMobile();
@@ -1158,6 +1453,35 @@ function renderPalette() {
   pages.style.display = 'none';
   palette.classList.remove('blocks-grid');
   palette.style.removeProperty('--block-cell');
+
+  if (catKey === '4') {
+    $('#palette-info').textContent = t('palette.pipeHint');
+    const cell = document.createElement('button');
+    cell.className = 'cell' + (state.tool.kind === 'pipe' ? ' active' : '');
+    cell.style.backgroundImage = `url("${SPRITE_BASE}s_enemiesblock2/0.png")`;
+    cell.style.backgroundSize = '32px 32px';
+    cell.style.backgroundPosition = 'center';
+    cell.style.backgroundRepeat = 'no-repeat';
+    cell.style.imageRendering = 'pixelated';
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = '4';
+    cell.appendChild(tag);
+    cell.title = t('pipe.toolHint');
+    cell.onclick = () => {
+      state.tool = { kind: 'pipe' };
+      state.pipeWizard = null;
+      state.accurate = null;
+      state.selected = null;
+      buildItemPane();
+      renderPalette();
+      updateStatus(t('pipe.stepStart'));
+      toast(t('pipe.stepStart'));
+      closeDrawersOnMobile();
+    };
+    palette.appendChild(cell);
+    return;
+  }
   const cat = Number(catKey);
   $('#palette-info').textContent = t('palette.objHint', { cat: catLabel(cat) });
   for (const code of paletteCodes(cat)) {
@@ -1212,6 +1536,8 @@ function renderPalette() {
     cell.title = itemDisplayName(cat, code);
     cell.onclick = () => {
       state.tool = { kind: 'object', cat, code };
+      state.pipeWizard = null;
+      state.accurate = null;
       state.selected = null;
       buildItemPane();
       renderPalette();
@@ -1278,6 +1604,15 @@ function buildLevelPane() {
   info.innerHTML = `<h3>${t('level.file')}</h3><div class="readout" id="level-info"></div>`;
   pane.appendChild(info);
   updateLevelInfo();
+  const fileBtnRow = document.createElement('div');
+  fileBtnRow.className = 'btn-row';
+  const saveAsBtn = document.createElement('button');
+  saveAsBtn.id = 'btn-save-as';
+  saveAsBtn.textContent = t('save.saveAs');
+  saveAsBtn.title = t('save.saveAsHint');
+  saveAsBtn.onclick = () => saveLevel(state.compressSave ? 'gzip' : 'smwl-plain', { saveAs: true });
+  fileBtnRow.appendChild(saveAsBtn);
+  info.appendChild(fileBtnRow);
 
   const head = document.createElement('div');
   head.className = 'section';
@@ -1291,20 +1626,46 @@ function buildLevelPane() {
     input.type = f.type === 'text' ? 'text' : 'number';
     input.value = value;
     if (f.type === 'number') input.step = 'any';
+    if (f.key === 'width' || f.key === 'height') {
+      input.readOnly = true;
+      input.classList.add('readonly');
+      input.title = t('resize.readonlyHint');
+      row.appendChild(input);
+      head.appendChild(row);
+      continue;
+    }
     input.onchange = () => {
       const old = lv.header[f.key];
-      const next = f.type === 'text' ? input.value : Number(input.value);
+      let next = f.type === 'text' ? input.value : Number(input.value);
+      if (f.type !== 'text' && !Number.isFinite(next)) {
+        toast(t('toast.invalidNumber'), true);
+        input.value = old;
+        return;
+      }
       if (next === old) return;
-      lv.setHeader(f.key, next);
+      if (!lv.setHeader(f.key, next)) {
+        toast(t('toast.invalidNumber'), true);
+        input.value = old;
+        return;
+      }
       pushCommand(t('cmd.header', { label: fieldLabel(f.key) }),
         () => { lv.setHeader(f.key, old); input.value = old; afterMutation(); updateLevelInfo(); },
-        () => { lv.setHeader(f.key, next); afterMutation(); updateLevelInfo(); });
+        () => { lv.setHeader(f.key, next); input.value = next; afterMutation(); updateLevelInfo(); });
       afterMutation();
       updateLevelInfo();
     };
     row.appendChild(input);
     head.appendChild(row);
   }
+  const resizeRow = document.createElement('div');
+  resizeRow.className = 'btn-row';
+  const resizeBtn = document.createElement('button');
+  resizeBtn.id = 'btn-resize';
+  resizeBtn.textContent = t('resize.open');
+  resizeBtn.title = t('resize.openHint');
+  resizeBtn.onclick = openResizeDialog;
+  resizeRow.appendChild(resizeBtn);
+  head.appendChild(resizeRow);
   pane.appendChild(head);
 
   const flags = document.createElement('div');
@@ -1497,6 +1858,66 @@ function buildEditorPane() {
     panoSec.appendChild(row);
   }
   pane.appendChild(panoSec);
+
+  const saveSec = document.createElement('div');
+  saveSec.className = 'section';
+  saveSec.innerHTML = `<h3>${t('editor.saveOptions')}</h3>`;
+  const compressRow = document.createElement('label');
+  compressRow.className = 'chk';
+  compressRow.title = t('editor.compressHint');
+  const compressBox = document.createElement('input');
+  compressBox.type = 'checkbox';
+  compressBox.id = 'ed-compress';
+  compressBox.checked = state.compressSave;
+  compressBox.onchange = () => setCompressSave(compressBox.checked);
+  compressRow.appendChild(compressBox);
+  compressRow.appendChild(document.createTextNode(t('editor.compress')));
+  saveSec.appendChild(compressRow);
+
+  const histRow = document.createElement('div');
+  histRow.className = 'field';
+  histRow.innerHTML = `<label>${t('history.limit')}</label>`;
+  const histInput = document.createElement('input');
+  histInput.type = 'number';
+  histInput.id = 'ed-history-limit';
+  histInput.min = '0';
+  histInput.max = '50';
+  histInput.step = '1';
+  histInput.value = String(state.historyLimit);
+  histInput.title = t('history.limitHint');
+  histInput.onchange = () => setHistoryLimit(histInput.value);
+  histRow.appendChild(histInput);
+  saveSec.appendChild(histRow);
+  const histStatus = document.createElement('div');
+  histStatus.className = 'readout';
+  histStatus.id = 'history-status';
+  histStatus.textContent = t('history.loading');
+  saveSec.appendChild(histStatus);
+  const histList = document.createElement('div');
+  histList.className = 'history-list';
+  histList.id = 'history-list';
+  saveSec.appendChild(histList);
+  const histBtns = document.createElement('div');
+  histBtns.className = 'btn-row';
+  const refreshHist = document.createElement('button');
+  refreshHist.textContent = t('history.refresh');
+  refreshHist.onclick = () => renderHistoryList();
+  const clearHist = document.createElement('button');
+  clearHist.textContent = t('history.clear');
+  clearHist.onclick = async () => {
+    try {
+      const n = await clearHistory();
+      renderHistoryList();
+      toast(t('toast.historyCleared', { n }));
+    } catch (err) {
+      toast(t('toast.historyUnavailable'), true);
+    }
+  };
+  histBtns.appendChild(refreshHist);
+  histBtns.appendChild(clearHist);
+  saveSec.appendChild(histBtns);
+  pane.appendChild(saveSec);
+  renderHistoryList();
 }
 
 function updateLevelInfo() {
@@ -1508,12 +1929,16 @@ function updateLevelInfo() {
   const objects = Object.entries(counts)
     .map(([cat, n]) => `${catLabel(cat)} ${n}`).join(' / ') || t('level.none');
   const enc = state.encoding === 'gb18030' ? t('enc.gb18030') : t('enc.utf8');
+  let saveState = t('level.saveNone');
+  if (state.savedToFile === true) saveState = t('level.saveWritten');
+  else if (state.savedToFile === false) saveState = t('level.saveExported');
   el.innerHTML = [
     t('level.fileLine', { name: escapeHtml(state.fileName || 'untitled') }),
     t('level.formatLine', { fmt: t(state.gzipped ? 'fmt.gzip' : 'fmt.plain'), enc }),
     t('level.sizeLine', { w: lv.width, h: lv.height, cw: lv.gridWidth, ch: lv.gridHeight }),
     t('level.objectsLine', { list: objects }),
     t('level.modifiedLine', { state: t(lv.dirty ? 'level.yes' : 'level.no') }),
+    t('level.saveStateLine', { state: saveState }),
   ].join('<br>');
 }
 
@@ -1532,43 +1957,34 @@ function settingLabel(key) {
 
 function setSettingChecked(key, on) {
   const lv = state.level;
+  if (!lv) return;
   const old = lv.getSetting(key, 0);
   const next = on ? 1 : 0;
   if (old === next) return;
+  const before = lv.captureSetting(key);
   lv.setSetting(key, next);
+  const after = lv.captureSetting(key);
   pushCommand(t('cmd.flag', { key: settingLabel(key) }),
-    () => { lv.setSetting(key, old); afterMutation(); syncLevelPane(); },
-    () => { lv.setSetting(key, next); afterMutation(); syncLevelPane(); });
+    () => { lv.restoreSetting(before); afterMutation(); syncLevelPane(); },
+    () => { lv.restoreSetting(after); afterMutation(); syncLevelPane(); });
   afterMutation();
 }
 
 function setSettingValue(key, value) {
   const lv = state.level;
-  const oldSetting = lv.settings.get(key);
-  const old = oldSetting ? oldSetting.value : undefined;
+  if (!lv) return;
+  const before = lv.captureSetting(key);
+  if (before.exists && String(before.entry.value) === String(value)) return;
   lv.setSetting(key, value);
-  const newSetting = lv.settings.get(key);
-  const newEntry = lv.tail.find((e) => e.kind === 'setting' && e.setting === newSetting);
-  const newIndex = lv.tail.indexOf(newEntry);
+  const after = lv.captureSetting(key);
   pushCommand(t('cmd.setting', { key: settingLabel(key) }),
     () => {
-      if (old === undefined) {
-        lv.settings.delete(key);
-        const i = lv.tail.indexOf(newEntry);
-        if (i >= 0) lv.tail.splice(i, 1);
-      } else {
-        oldSetting.value = old;
-        oldSetting.dirty = false;
-        lv.settings.set(key, oldSetting);
-      }
+      lv.restoreSetting(before);
       afterMutation();
       syncLevelPane();
     },
     () => {
-      lv.settings.set(key, newSetting);
-      if (newIndex >= 0 && !lv.tail.includes(newEntry)) {
-        lv.tail.splice(Math.min(newIndex, lv.tail.length), 0, newEntry);
-      }
+      lv.restoreSetting(after);
       afterMutation();
       syncLevelPane();
     });
@@ -1580,6 +1996,201 @@ function syncLevelPane() {
   updateLevelInfo();
   buildLevelPane();
   requestRender();
+}
+
+/* ---------- 保存历史面板 ---------- */
+
+let historyRenderSeq = 0;
+async function renderHistoryList() {
+  const statusEl = $('#history-status');
+  const listEl = $('#history-list');
+  if (!statusEl || !listEl) return;
+  const seq = ++historyRenderSeq;
+  try {
+    const all = await listHistory(1000);
+    if (seq !== historyRenderSeq) return;
+    const count = all.length;
+    statusEl.textContent = count
+      ? t('history.status', { n: count, limit: state.historyLimit })
+      : t('history.empty');
+    listEl.innerHTML = '';
+    for (const e of all.slice(0, 10)) {
+      const row = document.createElement('div');
+      row.className = 'history-item';
+      const label = document.createElement('span');
+      label.className = 'mono';
+      label.textContent = new Date(e.time).toLocaleString() + ' · ' + e.name + ' · ' + e.size + ' B';
+      const btn = document.createElement('button');
+      btn.textContent = t('history.download');
+      btn.onclick = async () => {
+        try {
+          const full = await getHistoryEntry(e.id);
+          if (full) downloadBytes(full.name, new Uint8Array(full.bytes));
+        } catch (err) {
+          toast(t('toast.historyUnavailable'), true);
+        }
+      };
+      row.appendChild(label);
+      row.appendChild(btn);
+      listEl.appendChild(row);
+    }
+  } catch (err) {
+    if (seq !== historyRenderSeq) return;
+    statusEl.textContent = t('history.unavailable');
+    listEl.innerHTML = '';
+  }
+}
+
+/* ---------- F7 关卡尺寸调整向导 ---------- */
+
+function rebuildAfterGeometry() {
+  cancelPendingClick();
+  state.selected = null;
+  fitView();
+  buildLevelPane();
+  buildItemPane();
+  refreshCheck();
+  updateLevelInfo();
+  updateStatus();
+  updateUndoButtons();
+  requestRender();
+}
+
+function openResizeDialog() {
+  const lv = state.level;
+  if (!lv) { toast(t('toast.noLevel'), true); return; }
+  const oldTileW = Math.round(lv.width / 32);
+  const oldTileH = Math.round(lv.height / 32);
+  const oldWidth = lv.width;
+  const oldHeight = lv.height;
+  const body = document.createElement('div');
+  body.className = 'resize-form';
+  const hint = document.createElement('p');
+  hint.className = 'readout';
+  hint.textContent = t('resize.hint');
+  body.appendChild(hint);
+
+  const makeField = (labelKey, id, value, min, max) => {
+    const row = document.createElement('div');
+    row.className = 'field';
+    const label = document.createElement('label');
+    label.textContent = t(labelKey);
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.id = id;
+    input.step = '1';
+    input.min = String(min);
+    input.max = String(max);
+    input.value = String(value);
+    row.appendChild(label);
+    row.appendChild(input);
+    body.appendChild(row);
+    return input;
+  };
+  const wInput = makeField('resize.width', 'resize-width', oldTileW, 20, 1920);
+  const hInput = makeField('resize.height', 'resize-height', oldTileH, 15, 1920);
+  const xInput = makeField('resize.shiftX', 'resize-shift-x', 0, -100000, 100000);
+  const yInput = makeField('resize.shiftY', 'resize-shift-y', 0, -100000, 100000);
+
+  const preview = document.createElement('div');
+  preview.className = 'readout';
+  preview.id = 'resize-preview';
+  body.appendChild(preview);
+  const warning = document.createElement('div');
+  warning.className = 'warn-text';
+  warning.id = 'resize-warning';
+  warning.hidden = true;
+  body.appendChild(warning);
+
+  let modal = null;
+  let armed = false;
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'resize-cancel';
+  cancelBtn.textContent = t('ui.cancel');
+  const applyBtn = document.createElement('button');
+  applyBtn.id = 'resize-apply';
+  applyBtn.className = 'primary';
+  applyBtn.textContent = t('resize.apply');
+
+  const readState = () => {
+    const vals = [wInput.value, hInput.value, xInput.value, yInput.value];
+    const valid = vals.every((v) => String(v).trim() !== '' && Number.isFinite(Number(v)));
+    if (!valid) return { valid: false };
+    const rawW = Math.trunc(Number(wInput.value));
+    const rawH = Math.trunc(Number(hInput.value));
+    const rawX = Math.trunc(Number(xInput.value));
+    const rawY = Math.trunc(Number(yInput.value));
+    const w = Math.min(1920, Math.max(20, rawW));
+    const h = Math.min(1920, Math.max(15, rawH));
+    const dx = rawX * 32;
+    const dy = rawY * 32;
+    const risk = rawX < 0 || rawY < 0 || oldWidth + dx > w * 32 || oldHeight + dy > h * 32;
+    return { valid: true, rawW, rawH, rawX, rawY, w, h, risk };
+  };
+
+  const updatePreview = () => {
+    armed = false;
+    applyBtn.textContent = t('resize.apply');
+    const s = readState();
+    if (!s.valid) {
+      preview.textContent = t('resize.previewInvalid');
+      warning.hidden = true;
+      warning.textContent = '';
+      return;
+    }
+    preview.textContent = t('resize.preview', {
+      oldW: oldTileW, oldH: oldTileH, newW: s.w, newH: s.h, sx: s.rawX, sy: s.rawY,
+    });
+    const messages = [];
+    if (s.rawW !== s.w || s.rawH !== s.h) messages.push(t('resize.warnClamped'));
+    if (s.risk) messages.push(t('resize.warnOutside'));
+    warning.textContent = messages.join(' ');
+    warning.hidden = messages.length === 0;
+  };
+  for (const inp of [wInput, hInput, xInput, yInput]) inp.addEventListener('input', updatePreview);
+
+  cancelBtn.onclick = () => { if (modal) modal.close(); };
+  applyBtn.onclick = () => {
+    const s = readState();
+    if (!s.valid) {
+      toast(t('resize.invalid'), true);
+      return false;
+    }
+    if (s.risk && !armed) {
+      armed = true;
+      applyBtn.textContent = t('resize.confirmApply');
+      warning.hidden = false;
+      warning.textContent = t('resize.confirmWarn');
+      return false;
+    }
+    const before = lv.snapshot();
+    const result = resizeLevel(lv, {
+      widthTiles: s.rawW, heightTiles: s.rawH, shiftX: s.rawX, shiftY: s.rawY,
+    });
+    const after = lv.snapshot();
+    cancelPendingClick();
+    state.selected = null;
+    pushCommand(t('cmd.resize'),
+      () => { lv.restore(before); rebuildAfterGeometry(); },
+      () => { lv.restore(after); rebuildAfterGeometry(); });
+    modal.close();
+    rebuildAfterGeometry();
+    toast(t('toast.resized', {
+      w: result.widthTiles, h: result.heightTiles,
+      oldW: oldTileW, oldH: oldTileH, sx: result.shiftX, sy: result.shiftY,
+    }));
+    return false;
+  };
+
+  modal = openModal({
+    title: t('resize.title'),
+    body,
+    actions: [],
+    wide: false,
+  });
+  modal.actions.appendChild(cancelBtn);
+  modal.actions.appendChild(applyBtn);
+  updatePreview();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1622,6 +2233,11 @@ function buildItemPane() {
     input.onchange = () => {
       const old = item[prop];
       const next = Number(input.value);
+      if (input.value.trim() === '' || !isValidCoordValue(next)) {
+        toast(t('toast.coordRange', { min: COORD_MIN, max: COORD_MAX }), true);
+        input.value = old;
+        return;
+      }
       if (next === old) return;
       item[prop] = next;
       item.dirty = true;
@@ -1647,6 +2263,11 @@ function buildItemPane() {
       if (f.type === 'text') row.classList.add('wide');
       row.innerHTML = `<label>${paramLabel(f)}</label>`;
       const commitValue = (val) => {
+        if (f.type === 'coord' && !isValidCoordValue(Number(val))) {
+          toast(t('toast.coordRange', { min: COORD_MIN, max: COORD_MAX }), true);
+          buildItemPane();
+          return;
+        }
         const oldExtra = item.extra;
         const nextValues = { ...readExtra(item.cat, item.code, oldExtra) };
         nextValues[f.key] = val;
@@ -1845,6 +2466,7 @@ function render() {
   if (state.showGrid) drawGrid(lv, vx, vy, viewW, viewH);
   drawItems(lv, vx, vy, viewW, viewH);
   drawHover(lv);
+  if (state.tool && state.tool.kind === 'pipe') drawPipeWizardPreview(lv);
 }
 
 /**
@@ -1987,6 +2609,7 @@ function drawItems(lv, vx, vy, viewW, viewH) {
   }
   for (const item of lv.items) {
     const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+    if (item.cat === 4) continue;
     if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
     if (!drawObjectIcon(item, ex, ey)) {
       drawPlaceholder(item, ex, ey, 1);
@@ -2011,6 +2634,267 @@ function drawItems(lv, vx, vy, viewW, viewH) {
       ctx.setLineDash([]);
     }
   }
+  drawPipeOverlays(lv, vx, vy, viewW, viewH, margin);
+  drawRegionOverlays(lv, vx, vy, viewW, viewH, margin);
+  if (state.accurate && !state.exportMode) {
+    const acc = state.accurate;
+    let rect = null;
+    if (acc.part === 'pipeExit') rect = { x: acc.item.exitX, y: acc.item.exitY };
+    else if (acc.part === 'range') rect = regionHandleRect(acc.item);
+    else if (acc.item.cat === 4) { const p = pipeEditorPos(acc.item); rect = { x: p.x, y: p.y }; }
+    else { const [ex, ey] = toEditor(acc.item.cat, acc.item.code, acc.item.x, acc.item.y); rect = { x: ex, y: ey }; }
+    if (rect) {
+      ctx.save();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2 / state.view.scale;
+      ctx.setLineDash([4 / state.view.scale, 3 / state.view.scale]);
+      ctx.strokeRect(rect.x + 1.5, rect.y + 1.5, CELL - 3, CELL - 3);
+      ctx.restore();
+    }
+  }
+}
+
+/** 鱼 / 流体控制区域的尾端手柄（编辑坐标；越界时按 GM8 o_range_end 规则夹取） */
+function regionHandleRect(item) {
+  if (!item) return null;
+  if (item.cat === 0 && (item.code === 40 || item.code === 41)) {
+    const v = readExtra(0, item.code, item.extra);
+    return { x: v.tailX, y: Math.max(item.y, v.tailY), endX: v.tailX, endY: Math.max(item.y, v.tailY), kind: 'fish' };
+  }
+  if (item.cat === 2 && item.code === 34) {
+    const v = readExtra(2, 34, item.extra);
+    const endX = Math.max(item.x + 640, v.camEndX);
+    const endY = Math.max(item.y + 480, v.camEndY);
+    return { x: endX - CELL, y: endY - CELL, endX, endY, kind: 'camera' };
+  }
+  if (item.cat === 2 && item.code === 32) {
+    const v = readExtra(2, 32, item.extra);
+    if (v.type === 2) {
+      const endX = Math.max(item.x + 32, v.areaEndX);
+      const endY = Math.max(item.y + 32, v.areaEndY);
+      return { x: endX - CELL, y: endY - CELL, endX, endY, kind: 'fluid' };
+    }
+  }
+  return null;
+}
+
+function drawRegionOverlays(lv, vx, vy, viewW, viewH, margin) {
+  const scale = state.view.scale;
+  for (const item of lv.items) {
+    const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+    if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
+    if (item.cat === 0 && (item.code === 40 || item.code === 41)) {
+      const h = regionHandleRect(item);
+      if (!h) continue;
+      const style = readExtra(0, item.code, item.extra)[item.code === 40 ? 'swimType' : 'flyType'];
+      const rx1 = Math.min(ex, h.endX);
+      const rx2 = Math.max(ex, h.endX) + CELL;
+      const ry1 = ey;
+      const ry2 = Math.max(ey, h.endY) + CELL;
+      ctx.save();
+      ctx.lineWidth = 1 / scale;
+      ctx.strokeStyle = style < 2 ? 'rgb(173,16,0)' : item.code === 40 ? 'rgb(40,173,0)' : 'rgb(0,85,173)';
+      ctx.strokeRect(rx1 + 0.5, ry1 + 0.5, rx2 - rx1 - 1, ry2 - ry1 - 1);
+      ctx.restore();
+      drawPanoSprite(item.code === 40 ? 's_swimfishend' : 's_flyfishend', style, h.endX, h.endY);
+    } else if (item.cat === 2 && item.code === 32) {
+      const h = regionHandleRect(item);
+      if (!h) continue;
+      ctx.save();
+      ctx.lineWidth = 1 / scale;
+      ctx.strokeStyle = 'rgb(64,64,255)';
+      ctx.strokeRect(ex + 0.5, ey + 0.5, h.endX - ex - 1, h.endY - ey - 1);
+      ctx.restore();
+      drawPanoSprite('s_waterend', 0, h.endX - CELL, h.endY - CELL);
+    }
+  }
+}
+
+/** 通道连接（cat 4）：入口/出口方块 + 按 (x,y) 排序的配对编号（蓝=入口，红=出口） */
+function drawPipeOverlays(lv, vx, vy, viewW, viewH, margin) {
+  const pipes = sortedPassages(lv.items);
+  if (!pipes.length) return;
+  const enCount = new Map();
+  const exCount = new Map();
+  const entries = [];
+  for (let i = 0; i < pipes.length; i++) {
+    const it = pipes[i];
+    const pos = pipeEditorPos(it);
+    const exitX = Number(it.exitX) || 0;
+    const exitY = Number(it.exitY) || 0;
+    const ek = pos.x + ',' + pos.y;
+    const en = (enCount.get(ek) || 0) + 1;
+    enCount.set(ek, en);
+    const xk = exitX + ',' + exitY;
+    const xn = (exCount.get(xk) || 0) + 1;
+    exCount.set(xk, xn);
+    entries.push({ it, x: pos.x, y: pos.y, exitX, exitY, num: i, en, xn });
+  }
+  for (const e of entries) {
+    const entIn = e.x >= vx - margin && e.x <= vx + viewW + margin && e.y >= vy - margin && e.y <= vy + viewH + margin;
+    const exitIn = e.exitX >= vx - margin && e.exitX <= vx + viewW + margin && e.exitY >= vy - margin && e.exitY <= vy + viewH + margin;
+    if (!entIn && !exitIn) continue;
+    drawPanoSprite('s_enemiesblock2', 0, e.x, e.y);
+    drawPanoSprite('s_enemiesblock3', 0, e.exitX, e.exitY);
+    ctx.save();
+    ctx.font = 'bold 14px sans-serif';
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = 'rgb(0,0,255)';
+    ctx.strokeText(String(e.num), e.x, e.y + 16 * e.en);
+    ctx.fillText(String(e.num), e.x, e.y + 16 * e.en);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgb(255,0,0)';
+    ctx.strokeText(String(e.num), e.exitX + 64, e.exitY + 80 - 16 * e.xn);
+    ctx.fillText(String(e.num), e.exitX + 64, e.exitY + 80 - 16 * e.xn);
+    ctx.restore();
+  }
+}
+
+function pipesAtEntranceCell(lv, cx, cy) {
+  return lv.items.filter((it) => {
+    if (it.cat !== 4) return false;
+    const p = pipeEditorPos(it);
+    return Math.floor(p.x / CELL) === cx && Math.floor(p.y / CELL) === cy;
+  });
+}
+
+function pipeAtCell(lv, cx, cy) {
+  return sortedPassages(lv.items).find((it) => {
+    const p = pipeEditorPos(it);
+    const exitX = Number(it.exitX) || 0;
+    const exitY = Number(it.exitY) || 0;
+    return (Math.floor(p.x / CELL) === cx && Math.floor(p.y / CELL) === cy)
+      || (Math.floor(exitX / CELL) === cx && Math.floor(exitY / CELL) === cy);
+  }) || null;
+}
+
+function directionFromPoint(cellX, cellY, point) {
+  if (!point) return 0;
+  const dx = point.x - (cellX + 16);
+  const dy = point.y - (cellY + 16);
+  let angle = Math.atan2(-dy, dx) * 180 / Math.PI;
+  if (angle < 0) angle += 360;
+  return Math.round(angle / 90) % 4;
+}
+
+function drawDirArrow(x, y, dir, alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x + 16, y + 16);
+  ctx.rotate(-dir * Math.PI / 2);
+  ctx.strokeStyle = '#4f8cff';
+  ctx.fillStyle = '#4f8cff';
+  ctx.lineWidth = 2.5 / state.view.scale;
+  ctx.beginPath();
+  ctx.moveTo(-9, 0);
+  ctx.lineTo(7, 0);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(10, 0);
+  ctx.lineTo(3, -6);
+  ctx.lineTo(3, 6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawPipeBlockGhost(x, y, bank, alpha) {
+  if (!drawPanoSprite(bank, 0, x, y, { alpha })) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#6d7f52';
+    ctx.fillRect(x, y, CELL, CELL);
+    ctx.restore();
+  }
+}
+
+function drawPipeWizardPreview(lv) {
+  const wiz = state.pipeWizard;
+  const { cx, cy } = state.hover;
+  if (!wiz) {
+    if (cx < 0 || cy < 0) return;
+    drawPipeBlockGhost(cx * CELL, cy * CELL, 's_enemiesblock2', 0.5);
+    return;
+  }
+  const ex = wiz.x;
+  const ey = wiz.y;
+  drawPipeBlockGhost(ex, ey, 's_enemiesblock2', 0.9);
+  if (wiz.stage === 1) {
+    const dir = directionFromPoint(ex, ey, state.mouseWorld);
+    drawDirArrow(ex, ey, dir, 1);
+  } else if (wiz.stage === 2) {
+    if (cx >= 0 && cy >= 0) drawPipeBlockGhost(cx * CELL, cy * CELL, 's_enemiesblock3', 0.5);
+  } else if (wiz.stage === 3) {
+    drawPipeBlockGhost(wiz.exitX, wiz.exitY, 's_enemiesblock3', 0.9);
+    const dir = directionFromPoint(wiz.exitX, wiz.exitY, state.mouseWorld);
+    drawDirArrow(wiz.exitX, wiz.exitY, dir, 1);
+  }
+}
+
+function cancelPipeWizard(showToast = true) {
+  if (!state.pipeWizard) return;
+  state.pipeWizard = null;
+  if (showToast) toast(t('pipe.cancelled'));
+  requestRender();
+}
+
+function handlePipeLeftClick(cx, cy) {
+  const lv = state.level;
+  const wiz = state.pipeWizard;
+  if (!wiz) {
+    if (pipesAtEntranceCell(lv, cx, cy).length) {
+      toast(t('pipe.occupied'), true);
+      return;
+    }
+    state.pipeWizard = { stage: 1, x: cx * CELL, y: cy * CELL, dirIn: 0, exitX: 0, exitY: 0, dirOut: 0 };
+    toast(t('pipe.stepDirIn'));
+    requestRender();
+    return;
+  }
+  if (wiz.stage === 1) {
+    wiz.dirIn = directionFromPoint(wiz.x, wiz.y, state.mouseWorld);
+    wiz.stage = 2;
+    toast(t('pipe.stepExit'));
+    requestRender();
+    return;
+  }
+  if (wiz.stage === 2) {
+    wiz.exitX = cx * CELL;
+    wiz.exitY = cy * CELL;
+    wiz.stage = 3;
+    toast(t('pipe.stepDirOut'));
+    requestRender();
+    return;
+  }
+  if (wiz.stage === 3) {
+    wiz.dirOut = directionFromPoint(wiz.exitX, wiz.exitY, state.mouseWorld);
+    completePipeWizard();
+  }
+}
+
+function completePipeWizard() {
+  const wiz = state.pipeWizard;
+  if (!wiz) return;
+  state.pipeWizard = null;
+  const lv = state.level;
+  const item = lv.addItem({
+    cat: 4, code: null,
+    x: wiz.x, y: pipeStoredY(wiz.y, wiz.dirIn),
+    exitX: wiz.exitX, exitY: wiz.exitY,
+    dirIn: wiz.dirIn, dirOut: wiz.dirOut,
+    extra: '', raw: '', dirty: true,
+  });
+  pushCommand(t('cmd.placePipe'),
+    () => { lv.removeItem(item); if (state.selected === item) state.selected = null; afterMutation(); },
+    () => { lv.addItem(item); afterMutation(); });
+  afterMutation();
+  const idx = sortedPassages(lv.items).indexOf(item);
+  toast(t('pipe.done', { n: idx }));
+  updateStatus();
+  requestRender();
 }
 
 /** 镜头控制元件（标记 34）的终点坐标：extra = endX(4) + endY(4)，与起点同为存档坐标 */
@@ -2098,6 +2982,7 @@ function drawHover(lv) {
   if (cx < 0 || cy < 0 || !state.tool) return;
   const colors = canvasColors();
   const scale = state.view.scale;
+  if (state.tool.kind === 'pipe') return;
   if (state.tool.kind === 'eraser') {
     ctx.fillStyle = 'rgba(224, 96, 96, .28)';
     ctx.fillRect(cx * CELL, cy * CELL, CELL, CELL);
@@ -2135,7 +3020,9 @@ function drawHover(lv) {
   }
 }
 
-function loop() {
+function loop(now) {
+  const tNow = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  if (state.accurate) updateAccurateHold(tNow);
   if (state.fitPending && stage.clientWidth > 40) fitView();
   if (state.needsRender) {
     state.needsRender = false;
@@ -2155,7 +3042,7 @@ function beginStroke() {
 function paintCell(cx, cy, id) {
   const lv = state.level;
   if (!lv) return;
-  if (cx < 0 || cy < 0 || cx >= Math.max(lv.gridWidth, Math.floor(lv.width / 32) + 1)) return;
+  if (cx < 0 || cy < 0 || cx >= lv.cellsX || cy >= lv.cellsY) return;
   const old = lv.cell(cx, cy);
   if (old === id) return;
   const key = `${cx},${cy}`;
@@ -2182,7 +3069,9 @@ function itemsInCell(cx, cy) {
   const lv = state.level;
   const out = [];
   for (const it of lv.items) {
-    const [ex, ey] = toEditor(it.cat, it.code, it.x, it.y);
+    let ex, ey;
+    if (it.cat === 4) { const p = pipeEditorPos(it); ex = p.x; ey = p.y; }
+    else [ex, ey] = toEditor(it.cat, it.code, it.x, it.y);
     if (Math.floor(ex / CELL) === cx && Math.floor(ey / CELL) === cy) out.push(it);
   }
   return out;
@@ -2190,6 +3079,10 @@ function itemsInCell(cx, cy) {
 
 function placeObject(cat, code, cx, cy) {
   const lv = state.level;
+  if (!isValidPlaceableObject(cat, code)) {
+    toast(t('toast.placeInvalid'), true);
+    return null;
+  }
   const editorX = cx * CELL;
   const editorY = cy * CELL;
   const [sx, sy] = toStored(cat, code, editorX, editorY);
@@ -2225,6 +3118,7 @@ function updateEraserButtons() {
 }
 
 function toggleEraser() {
+  if (state.pipeWizard) cancelPipeWizard(false);
   if (state.tool && state.tool.kind === 'eraser') {
     state.tool = state.toolBeforeEraser || { kind: 'block', id: 1 };
     state.toolBeforeEraser = null;
@@ -2240,9 +3134,15 @@ function toggleEraser() {
 }
 
 function pickAt(cx, cy) {
+  if (state.pipeWizard) cancelPipeWizard(false);
   const list = itemsInCell(cx, cy);
   if (list.length) {
-    const it = list[list.length - 1];
+    const it = [...list].reverse().find((entry) => isValidPlaceableObject(entry.cat, entry.code));
+    if (!it) {
+      const onlyPipes = list.every((entry) => entry.cat === 4);
+      toast(t(onlyPipes ? 'toast.pipeNoPick' : 'toast.legacyNoPlace'), true);
+      return;
+    }
     state.tool = { kind: 'object', cat: it.cat, code: it.code };
     renderPalette();
       updateStatus(t('toast.pickedObj', { label: itemDisplayName(it.cat, it.code) }));
@@ -2282,22 +3182,317 @@ function pinchSnapshot() {
   };
 }
 
+/* ---------- 延迟落笔：给双击选中让路（FIX-10） ---------- */
+
+const CLICK_DEFER_MS = 320;
+
+/* ---------- EDIT-07/08 精确移动（按住 Z 锁定 + 方向键 1px / RFDG 16px） ---------- */
+
+const ARROW_DIRS = {
+  ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+};
+const BIG_DIRS = {
+  r: [0, -16], f: [0, 16], d: [-16, 0], g: [16, 0],
+};
+const NUDGE_REPEAT_DELAY_MS = (10 * 1000) / 60;
+
+function activeToolCategory() {
+  if (!state.tool) return null;
+  if (state.tool.kind === 'object') return state.tool.cat;
+  if (state.tool.kind === 'pipe') return 4;
+  return null;
+}
+
+function pointInCellRect(p, x, y) {
+  return p.x >= x && p.x < x + CELL && p.y >= y && p.y < y + CELL;
+}
+
+function findAccurateTarget() {
+  const cat = activeToolCategory();
+  if (cat == null || !state.level) return null;
+  let p = state.mouseWorld;
+  if (!p && state.hover.cx >= 0) p = { x: state.hover.cx * CELL + CELL / 2, y: state.hover.cy * CELL + CELL / 2 };
+  if (!p) return null;
+  const cx = Math.floor(p.x / CELL);
+  const cy = Math.floor(p.y / CELL);
+  const candidates = state.level.items.filter((it) => it.cat === cat);
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const it = candidates[i];
+    let ex, ey;
+    if (it.cat === 4) { const p = pipeEditorPos(it); ex = p.x; ey = p.y; }
+    else [ex, ey] = toEditor(it.cat, it.code, it.x, it.y);
+    if (Math.floor(ex / CELL) === cx && Math.floor(ey / CELL) === cy) return { item: it, part: 'item' };
+  }
+  if (cat === 4) {
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const it = candidates[i];
+      if (pointInCellRect(p, it.exitX, it.exitY)) return { item: it, part: 'pipeExit' };
+    }
+    return null;
+  }
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const it = candidates[i];
+    const h = regionHandleRect(it);
+    if (h && it.cat !== 4 && pointInCellRect(p, h.x, h.y)) return { item: it, part: 'range' };
+  }
+  return null;
+}
+
+function snapshotItemState(it) {
+  return {
+    x: it.x, y: it.y, extra: it.extra,
+    exitX: it.exitX, exitY: it.exitY,
+  };
+}
+
+function restoreItemState(it, s) {
+  it.x = s.x;
+  it.y = s.y;
+  it.extra = s.extra;
+  if (s.exitX !== undefined) it.exitX = s.exitX;
+  if (s.exitY !== undefined) it.exitY = s.exitY;
+  it.dirty = true;
+}
+
+function clampCoordValue(v) {
+  return Math.max(COORD_MIN, Math.min(COORD_MAX, Math.trunc(v)));
+}
+
+function nudgeItem(acc, dx, dy) {
+  const it = acc.item;
+  const old = snapshotItemState(it);
+  if (it.cat === 4) {
+    if (acc.part === 'pipeExit') {
+      it.exitX = clampCoordValue((Number(it.exitX) || 0) + dx);
+      it.exitY = clampCoordValue((Number(it.exitY) || 0) + dy);
+    } else {
+      it.x = clampCoordValue(it.x + dx);
+      it.y = clampCoordValue(it.y + dy);
+    }
+  } else if (acc.part === 'range') {
+    if (it.cat === 0 && (it.code === 40 || it.code === 41)) {
+      const v = readExtra(0, it.code, it.extra);
+      v.tailX = clampCoordValue(v.tailX + dx);
+      v.tailY = clampCoordValue(Math.max(it.y, Math.max(it.y, v.tailY) + dy));
+      it.extra = writeExtra(0, it.code, v, it.extra);
+    } else if (it.cat === 2 && it.code === 34) {
+      const v = readExtra(2, 34, it.extra);
+      const effX = Math.max(it.x + 640, v.camEndX);
+      const effY = Math.max(it.y + 480, v.camEndY);
+      v.camEndX = clampCoordValue(Math.max(it.x + 640, effX + dx));
+      v.camEndY = clampCoordValue(Math.max(it.y + 480, effY + dy));
+      it.extra = writeExtra(2, 34, v, it.extra);
+    } else if (it.cat === 2 && it.code === 32) {
+      const v = readExtra(2, 32, it.extra);
+      const effX = Math.max(it.x + 32, v.areaEndX);
+      const effY = Math.max(it.y + 32, v.areaEndY);
+      v.areaEndX = clampCoordValue(Math.max(it.x + 32, effX + dx));
+      v.areaEndY = clampCoordValue(Math.max(it.y + 32, effY + dy));
+      it.extra = writeExtra(2, 32, v, it.extra);
+    }
+  } else {
+    const nx = clampCoordValue(it.x + dx);
+    const ny = clampCoordValue(it.y + dy);
+    const adx = nx - it.x;
+    const ady = ny - it.y;
+    if (adx === 0 && ady === 0) return false;
+    it.x = nx;
+    it.y = ny;
+    if (it.cat === 0 && (it.code === 40 || it.code === 41)) {
+      const v = readExtra(0, it.code, it.extra);
+      v.tailX = clampCoordValue(v.tailX + adx);
+      v.tailY = clampCoordValue(v.tailY + ady);
+      it.extra = writeExtra(0, it.code, v, it.extra);
+    } else if (it.cat === 2 && it.code === 34) {
+      const v = readExtra(2, 34, it.extra);
+      v.camEndX = clampCoordValue(v.camEndX + adx);
+      v.camEndY = clampCoordValue(v.camEndY + ady);
+      it.extra = writeExtra(2, 34, v, it.extra);
+    } else if (it.cat === 2 && it.code === 32) {
+      const v = readExtra(2, 32, it.extra);
+      if (v.type === 2) {
+        v.areaEndX = clampCoordValue(v.areaEndX + adx);
+        v.areaEndY = clampCoordValue(v.areaEndY + ady);
+        it.extra = writeExtra(2, 32, v, it.extra);
+      }
+    }
+  }
+  const changed = ['x', 'y', 'exitX', 'exitY', 'extra'].some((k) => old[k] !== it[k]);
+  if (changed) it.dirty = true;
+  return changed;
+}
+
+function ensureNudgeReadout() {
+  let el = $('#nudge-readout');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'nudge-readout';
+    el.className = 'nudge-readout hidden';
+    stage.appendChild(el);
+  }
+  return el;
+}
+
+function formatSignedDelta(n) {
+  return n > 0 ? '+' + n : String(n);
+}
+
+function accurateDisplayCoords(acc) {
+  const it = acc.item;
+  if (acc.part === 'pipeExit') return { x: Number(it.exitX) || 0, y: Number(it.exitY) || 0 };
+  if (acc.part === 'range') {
+    const h = regionHandleRect(it);
+    if (h) return { x: h.x, y: h.y };
+  }
+  const [ex, ey] = toEditor(it.cat, it.code, it.x, it.y);
+  return { x: ex, y: ey };
+}
+
+function updateAccurateReadout() {
+  const el = ensureNudgeReadout();
+  const acc = state.accurate;
+  if (!acc) { el.classList.add('hidden'); el.textContent = ''; return; }
+  const c = accurateDisplayCoords(acc);
+  let dx = ((Math.round(c.x) % 32) + 32) % 32;
+  if (dx > 16) dx -= 32;
+  let dy = ((Math.round(c.y) % 32) + 32) % 32;
+  if (dy > 16) dy -= 32;
+  let label = acc.item.cat === 4 ? t('cat.4') : (itemName(acc.item.cat, acc.item.code) || codeLabel(acc.item.cat, acc.item.code));
+  if (acc.part === 'range') label += ' · ' + t('nudge.rangeEnd');
+  else if (acc.part === 'pipeExit') label += ' · ' + t('nudge.pipeExit');
+  el.textContent = t('nudge.readout', {
+    label, x: c.x, y: c.y, dx: formatSignedDelta(dx), dy: formatSignedDelta(dy),
+  });
+  el.classList.remove('hidden');
+}
+
+function beginAccurateMove() {
+  if (state.accurate) return;
+  if (state.pipeWizard) return;
+  const target = findAccurateTarget();
+  if (!target) return;
+  state.accurate = {
+    item: target.item, part: target.part,
+    before: snapshotItemState(target.item),
+    changed: false, held: new Map(), lastPaneSync: 0,
+  };
+  updateAccurateReadout();
+  requestRender();
+}
+
+function applyAccurateStep(dx, dy) {
+  const acc = state.accurate;
+  if (!acc) return;
+  if (!nudgeItem(acc, dx, dy)) return;
+  acc.changed = true;
+  updateAccurateReadout();
+  requestRender();
+  updateStatus();
+  const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  if (state.selected === acc.item && now - acc.lastPaneSync > 120) {
+    acc.lastPaneSync = now;
+    buildItemPane();
+  }
+}
+
+function endAccurateMove() {
+  const acc = state.accurate;
+  if (!acc) return;
+  const after = snapshotItemState(acc.item);
+  state.accurate = null;
+  updateAccurateReadout();
+  if (!acc.changed) { requestRender(); return; }
+  const item = acc.item;
+  const lv = state.level;
+  pushCommand(t('cmd.nudge'),
+    () => {
+      if (!lv.items.includes(item)) return;
+      restoreItemState(item, acc.before);
+      afterMutation();
+      if (state.selected === item) buildItemPane();
+    },
+    () => {
+      if (!lv.items.includes(item)) return;
+      restoreItemState(item, after);
+      afterMutation();
+      if (state.selected === item) buildItemPane();
+    });
+  afterMutation();
+  if (state.selected === item) buildItemPane();
+  requestRender();
+}
+
+function updateAccurateHold(now) {
+  const acc = state.accurate;
+  if (!acc) return;
+  for (const [key, start] of acc.held) {
+    if (now - start >= NUDGE_REPEAT_DELAY_MS) {
+      const d = ARROW_DIRS[key];
+      if (d) applyAccurateStep(d[0], d[1]);
+    }
+  }
+}
+
+function cancelPendingClick() {
+  if (state.pendingClick) {
+    clearTimeout(state.pendingClick.timer);
+    state.pendingClick = null;
+  }
+}
+
+function commitPendingClick(pending) {
+  if (!pending) return;
+  if (pending.kind === 'block') {
+    beginStroke();
+    paintCell(pending.cx, pending.cy, pending.id);
+    if (!state.pointerDown) endStroke();
+  } else if (pending.kind === 'object') {
+    placeObject(pending.cat, pending.code, pending.cx, pending.cy);
+  }
+}
+
+function flushPendingClick() {
+  const pending = state.pendingClick;
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  state.pendingClick = null;
+  commitPendingClick(pending);
+}
+
+function scheduleClickEdit(action, cx, cy) {
+  cancelPendingClick();
+  const pending = { ...action, cx, cy, timer: 0 };
+  pending.timer = setTimeout(() => {
+    if (state.pendingClick !== pending) return;
+    state.pendingClick = null;
+    commitPendingClick(pending);
+  }, CLICK_DEFER_MS);
+  state.pendingClick = pending;
+}
+
 canvas.addEventListener('pointerdown', (e) => {
   if (!state.level) return;
   if (e.pointerType === 'touch') {
+    if (state.touchPointers.size === 0) state.touchGestureSuppressed = false;
     state.touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (state.touchPointers.size >= 2) {
+      cancelPendingClick();
+      state.lastPointerDown = null;
+      state.touchGestureSuppressed = true;
+      state.pointerDown = false;
       state.pinch = pinchSnapshot();
       state.stroke = null;
       state.panning = null;
       return;
     }
+    if (state.touchGestureSuppressed) return;
   }
   if (state.pinch) return;
   try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
 
   const world = screenToWorld(e.clientX, e.clientY);
   const { cx, cy } = cellAt(world.x, world.y);
+  state.mouseWorld = { x: world.x, y: world.y };
 
   if (e.button === 1 || state.spaceDown || (e.button === 2 && e.altKey)) {
     state.panning = { x: e.clientX, y: e.clientY, vx: state.view.x, vy: state.view.y };
@@ -2305,11 +3500,37 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
   if (e.button === 0) {
+    state.pointerDown = true;
     if (e.altKey) { pickAt(cx, cy); return; }
+    if (state.tool.kind === 'pipe') {
+      if (state.accurate) endAccurateMove();
+      handlePipeLeftClick(cx, cy);
+      return;
+    }
     if (state.tool.kind === 'eraser') {
       state.eraserCell = `${cx},${cy}`;
       eraseAt(cx, cy);
       return;
+    }
+    if (state.tool.kind === 'block' || state.tool.kind === 'object') {
+      const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      const prev = state.lastPointerDown;
+      const cellItems = itemsInCell(cx, cy);
+      if (prev && prev.pointerId === e.pointerId && prev.cx === cx && prev.cy === cy
+        && now - prev.time <= CLICK_DEFER_MS && cellItems.length) {
+        // 第二次点击：取消第一次点击的待落笔动作，进入选中
+        cancelPendingClick();
+        state.lastPointerDown = null;
+        state.suppressClick = true;
+        selectItem(cellItems[cellItems.length - 1]);
+        return;
+      }
+      state.lastPointerDown = { time: now, cx, cy, pointerId: e.pointerId };
+      if (cellItems.length) {
+        if (state.tool.kind === 'block') scheduleClickEdit({ kind: 'block', id: state.tool.id }, cx, cy);
+        else scheduleClickEdit({ kind: 'object', cat: state.tool.cat, code: state.tool.code }, cx, cy);
+        return;
+      }
     }
     if (state.tool.kind === 'block') {
       beginStroke();
@@ -2318,7 +3539,15 @@ canvas.addEventListener('pointerdown', (e) => {
       placeObject(state.tool.cat, state.tool.code, cx, cy);
     }
   } else if (e.button === 2) {
-    eraseAt(cx, cy);
+    if (state.tool.kind === 'pipe') {
+      if (state.pipeWizard) cancelPipeWizard();
+      else {
+        const pipe = pipeAtCell(state.level, cx, cy);
+        if (pipe) deleteItem(pipe);
+      }
+    } else {
+      eraseAt(cx, cy);
+    }
   }
 });
 
@@ -2344,6 +3573,7 @@ canvas.addEventListener('pointermove', (e) => {
     }
   }
   if (state.pinch) return;
+  if (e.pointerType === 'touch' && state.touchGestureSuppressed) return;
   if (state.panning) {
     const s = state.view.scale;
     state.view.x = state.panning.vx - (e.clientX - state.panning.x) / s;
@@ -2353,10 +3583,17 @@ canvas.addEventListener('pointermove', (e) => {
   }
   const world = screenToWorld(e.clientX, e.clientY);
   const { cx, cy } = cellAt(world.x, world.y);
+  state.mouseWorld = { x: world.x, y: world.y };
+  if (state.tool && state.tool.kind === 'pipe') requestRender();
   if (cx !== state.hover.cx || cy !== state.hover.cy) {
     state.hover = { cx, cy };
     updateStatus();
     requestRender();
+  }
+  if (state.suppressClick) return;
+  if (state.pendingClick) {
+    if (cx !== state.pendingClick.cx || cy !== state.pendingClick.cy) flushPendingClick();
+    else return;
   }
   if (state.tool.kind === 'eraser' && (e.buttons & 1) && !e.altKey) {
     const key = `${cx},${cy}`;
@@ -2375,6 +3612,12 @@ function endPointer(e) {
   if (e && e.pointerType === 'touch') {
     state.touchPointers.delete(e.pointerId);
     if (state.touchPointers.size < 2) state.pinch = null;
+    if (state.touchPointers.size === 0) {
+      state.touchGestureSuppressed = false;
+      state.pointerDown = false;
+    }
+  } else if (!e || e.pointerType !== 'touch') {
+    state.pointerDown = false;
   }
   if (state.pinch) return;
   if (state.panning) {
@@ -2382,14 +3625,16 @@ function endPointer(e) {
     canvas.classList.remove('panning');
   }
   state.eraserCell = null;
+  state.suppressClick = false;
   endStroke();
 }
 
 canvas.addEventListener('pointerup', endPointer);
-canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('pointercancel', (e) => { cancelPendingClick(); endPointer(e); });
 
 canvas.addEventListener('pointerleave', () => {
   state.hover = { cx: -1, cy: -1 };
+  state.mouseWorld = null;
   requestRender();
 });
 
@@ -2425,15 +3670,15 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 /* 顶栏 / 拖放 / 快捷键                                                  */
 /* ------------------------------------------------------------------ */
 
-$('#btn-open').onclick = () => $('#file-input').click();
-$('#file-input').onchange = (e) => {
+$('#btn-open').onclick = () => { requestOpenLevel(); };
+$('#file-input').onchange = async (e) => {
   const file = e.target.files && e.target.files[0];
-  if (file) loadFromFile(file);
+  if (file && await confirmDiscard(t('action.open'))) loadFromFile(file);
   e.target.value = '';
 };
-$('#btn-new').onclick = newLevel;
-$('#btn-save').onclick = () => saveLevel(true);
-$('#btn-save-plain').onclick = () => saveLevel(false);
+$('#btn-new').onclick = () => { requestNewLevel(); };
+$('#btn-save').onclick = () => saveCurrent();
+$('#btn-save-plain').onclick = () => saveLevel('smwlx');
 $('#btn-json').onclick = exportJson;
 $('#btn-panorama').onclick = () => exportPanorama($('#btn-panorama'));
 $('#btn-undo').onclick = undo;
@@ -2546,6 +3791,7 @@ function onLangChange() {
   renderCheck();
   renderPalette();
   updateStatus();
+  updateAccurateReadout();
   updateSidebarButtons();
   requestRender();
 }
@@ -2575,7 +3821,7 @@ stage.addEventListener('drop', (e) => {
   e.preventDefault();
   stage.classList.remove('dragover');
   const file = e.dataTransfer.files && e.dataTransfer.files[0];
-  if (file) loadFromFile(file);
+  if (file) confirmDiscard(t('action.open')).then((ok) => { if (ok) loadFromFile(file); });
 });
 
 window.addEventListener('keydown', (e) => {
@@ -2599,22 +3845,75 @@ window.addEventListener('keydown', (e) => {
   }
   if (ctrl && key === 's') {
     e.preventDefault();
-    saveLevel(true);
+    if (e.shiftKey) saveLevel(state.compressSave ? 'gzip' : 'smwl-plain', { saveAs: true });
+    else saveCurrent();
     return;
   }
   if (inField) return;
+  if (!ctrl && key === 'z') {
+    if (!e.repeat) beginAccurateMove();
+    return;
+  }
+  if (state.accurate) {
+    const arrow = ARROW_DIRS[e.key];
+    if (arrow) {
+      e.preventDefault();
+      if (e.repeat) return;
+      const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      applyAccurateStep(arrow[0], arrow[1]);
+      state.accurate.held.set(e.key, now);
+      return;
+    }
+    const big = BIG_DIRS[key];
+    if (big) {
+      e.preventDefault();
+      if (e.repeat) return;
+      applyAccurateStep(big[0], big[1]);
+      return;
+    }
+  }
   if (e.code === 'Space') { state.spaceDown = true; canvas.classList.add('pan'); }
   if (e.key === 'Delete' && state.selected) { e.preventDefault(); deleteItem(state.selected); }
-  if (e.key === 'Escape') { closeDrawers(); state.selected = null; buildItemPane(); requestRender(); }
+  if (e.key === 'Escape') {
+    if (state.pipeWizard) { cancelPipeWizard(); return; }
+    closeDrawers(); state.selected = null; buildItemPane(); requestRender();
+  }
   if (key === 'g') { state.showGrid = !state.showGrid; $('#chk-grid').checked = state.showGrid; requestRender(); }
   if (key === 'f6') { e.preventDefault(); toggleDrawBackground(); }
+  if (key === 'f7') { e.preventDefault(); openResizeDialog(); }
 });
 window.addEventListener('keyup', (e) => {
+  if (e.key && e.key.toLowerCase() === 'z' && state.accurate) {
+    endAccurateMove();
+    return;
+  }
+  if (state.accurate) {
+    if (ARROW_DIRS[e.key]) {
+      state.accurate.held.delete(e.key);
+      e.preventDefault();
+      return;
+    }
+    if (BIG_DIRS[e.key.toLowerCase()]) {
+      e.preventDefault();
+      return;
+    }
+  }
   if (e.code === 'Space') { state.spaceDown = false; canvas.classList.remove('pan'); }
 });
 window.addEventListener('blur', () => {
+  if (state.accurate) endAccurateMove();
   state.spaceDown = false;
   canvas.classList.remove('pan');
+  cancelPendingClick();
+  state.pointerDown = false;
+  state.suppressClick = false;
+});
+window.addEventListener('beforeunload', (e) => {
+  if (isDirtyLevel()) {
+    e.preventDefault();
+    e.returnValue = '';
+    return '';
+  }
 });
 
 let paletteResizeTimer = 0;

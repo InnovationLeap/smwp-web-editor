@@ -18,6 +18,20 @@
 
 export const CURRENT_VERSION = 1715;
 
+/** GM8 坐标编码（transB）可表示的范围：-999..61999 */
+export const COORD_MIN = -999;
+export const COORD_MAX = 61999;
+
+export function isValidCoordValue(v) {
+  return Number.isInteger(v) && v >= COORD_MIN && v <= COORD_MAX;
+}
+
+/** 关卡尺寸（tiles）范围，GM8 F7 弹窗：X 20..1920，Y 15..1920 */
+export const LEVEL_SIZE_LIMITS = {
+  minTilesX: 20, maxTilesX: 1920,
+  minTilesY: 15, maxTilesY: 1920,
+};
+
 export const CAT_ENEMY = 0;
 export const CAT_SCENERY = 1;
 export const CAT_MARK = 2;
@@ -132,9 +146,10 @@ export async function decodeLevelFile(bytes, fileName = '') {
   let text = '';
   let encoding = 'utf-8';
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+    // ignoreBOM: true 让 BOM 留在 text 里，由 Level.parse 记录并在序列化时原样写回
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
   } catch {
-    text = new TextDecoder('gb18030').decode(raw);
+    text = new TextDecoder('gb18030', { ignoreBOM: true }).decode(raw);
     encoding = 'gb18030';
   }
   return { text, encoding, gzipped: gz, bytes: raw, fileName };
@@ -145,6 +160,27 @@ export async function encodeLevelFile(text, { compress = true } = {}) {
   const bytes = new TextEncoder().encode(text);
   if (!compress) return bytes;
   return gzipBytes(bytes);
+}
+
+/** 新建空关卡的明文模板（GM8 头部 10 行 + 网格 + 尾部设置；lightobject 为 71 位） */
+export function blankLevelText(width = 3200, height = 480) {
+  const cols = Math.floor(width / 32) + 1;
+  const rows = Math.floor(height / 32) + 1;
+  const gridRow = '00'.repeat(cols);
+  const light = '0'.repeat(71);
+  const lines = [
+    String(width), String(height), 'New Level', '', '600', '5', '5', '800', '0', '1',
+    'BlocksDataStart',
+    ...Array.from({ length: rows }, () => gridRow),
+    'BlocksEnd',
+    'modifiedmov=1', 'rotodisclay=0', 'layerord=2', 'lava=0', 'auto=0',
+    'T1=0', 'T2=-64', 'velocity=1', 'delay=0',
+    'advswitch=0', 'fastretry=0', 'MFbeet=1', 'celeste=1', 'pipeout=0', 'fastpass=0',
+    'huddisplay=0', 'rainy=0', 'fallingstars=0', 'snowy=0', 'thunder=0', 'windy=0',
+    'darkness=0', 'brightness=0', `lightobject=${light}`, 'topdeath=0', 'stunblock=0',
+    `version=${CURRENT_VERSION}`,
+  ];
+  return lines.join('\r\n') + '\r\n';
 }
 
 const SETTINGS_INT_KEYS = new Set([
@@ -164,12 +200,18 @@ export class Level {
     this.encoding = 'utf-8';
     this.newline = '\r\n';
     this.bom = false;
+    this._hasFinalNewline = true;
+    this.hasBlocksStart = true;
+    this.hasBlocksEnd = true;
     this.headerRaw = ['0', '0', '', '', '0', '0', '0', '0', '0', '0'];
     this.header = {
       width: 0, height: 0, name: '', author: '', time: 0, gravity: 0,
       bowserHp: 0, waterLevel: 0, background: 0, bgm: 0,
     };
     this.grid = [];
+    /** 未修改网格行的原始文本（保真） */
+    this.gridRaw = [];
+    this.gridDirty = new Set();
     this.gridWidth = 0;
     this.gridHeight = 0;
     /** 尾部条目：{kind:'item'|'setting'|'raw', ...}，保持原始顺序 */
@@ -218,11 +260,13 @@ export class Level {
       else this.header[key] = toNumber(lines[i]);
     }
     if (lines[i] === 'BlocksDataStart') {
+      this.hasBlocksStart = true;
       i++;
       const start = i;
       // 正常文件以 BlocksEnd 收尾；容忍缺失（遇到非网格行即认为网格结束）
       while (i < lines.length && lines[i] !== 'BlocksEnd' && isGridRow(lines[i])) i++;
       const rows = lines.slice(start, i);
+      this.gridRaw = rows.slice();
       this.grid = rows.map((row) => {
         const cells = Math.floor(row.length / 2);
         const out = new Array(cells);
@@ -239,6 +283,7 @@ export class Level {
         this.warnings.push({ key: 'parse.noBlocksEnd' });
       }
     } else {
+      this.hasBlocksStart = false;
       this.warnings.push({ key: 'parse.noBlocksStart' });
     }
     this._parseTail(lines, i);
@@ -281,11 +326,22 @@ export class Level {
   }
 
   setCell(cx, cy, id) {
-    if (cy < 0) return false;
+    cx = Math.trunc(Number(cx));
+    cy = Math.trunc(Number(cy));
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || cx < 0 || cy < 0) return false;
+    // 极端情况下缺失地形块的无 BlocksDataStart 旧档：一旦写入地形就恢复标准块区
+    if (this.hasBlocksStart === false) {
+      this.hasBlocksStart = true;
+      if (this.hasBlocksEnd === false) this.hasBlocksEnd = true;
+    }
     while (this.grid.length <= cy) this.grid.push([]);
     const row = this.grid[cy];
     while (row.length <= cx) row.push(0);
     row[cx] = id | 0;
+    this.gridDirty.add(cy);
+    this.gridWidth = Math.max(this.gridWidth, ...this.grid.map((r) => r.length));
+    this.gridHeight = this.grid.length;
+    if (!this.gridWidth) this.gridWidth = row.length;
     this.dirty = true;
     return true;
   }
@@ -334,19 +390,57 @@ export class Level {
     return toNumber(s.value);
   }
 
-  setHeader(key, value) {
-    const idx = HEADER_FIELDS.findIndex((f) => f.key === key);
-    if (idx < 0) return;
-    this.header[key] = value;
-    const field = HEADER_FIELDS[idx];
-    this.headerRaw[idx] = field.type === 'text' ? String(value) : String(value);
-    if (key === 'width' || key === 'height') this._normalizeGrid();
+  /** 记录某个设置项当前的值/原始行/位置，供撤销重做使用（深拷贝，不共享对象） */
+  captureSetting(key) {
+    const entry = this.settings.get(key);
+    if (!entry) return { key, exists: false, index: -1 };
+    const index = this.tail.findIndex((e) => e.kind === 'setting' && e.setting === entry);
+    return { key, exists: true, index, entry: { ...entry } };
+  }
+
+  /** 把设置项恢复成 captureSetting 捕获的状态（不存在则移除） */
+  restoreSetting(snap) {
+    if (!snap) return;
+    const key = snap.key;
+    const cur = this.settings.get(key);
+    if (cur) {
+      this.settings.delete(key);
+      const i = this.tail.findIndex((e) => e.kind === 'setting' && e.setting === cur);
+      if (i >= 0) this.tail.splice(i, 1);
+    }
+    if (snap.exists) {
+      const entry = { ...snap.entry };
+      this.settings.set(key, entry);
+      const pos = Math.max(0, Math.min(snap.index, this.tail.length));
+      this.tail.splice(pos, 0, { kind: 'setting', setting: entry });
+    }
     this.dirty = true;
   }
 
+  setHeader(key, value) {
+    const idx = HEADER_FIELDS.findIndex((f) => f.key === key);
+    if (idx < 0) return false;
+    const field = HEADER_FIELDS[idx];
+    if (field.type !== 'text') {
+      const num = Number(value);
+      if (!Number.isFinite(num)) return false;
+      if (key === 'width' || key === 'height') {
+        if (num < 0) return false;
+        value = Math.trunc(num);
+      } else {
+        value = num;
+      }
+    }
+    this.header[key] = value;
+    this.headerRaw[idx] = field.type === 'text' ? String(value) : String(value);
+    if (key === 'width' || key === 'height') this._normalizeGrid();
+    this.dirty = true;
+    return true;
+  }
+
   _normalizeGrid() {
-    const wantRows = this.cellsY;
-    const wantCols = this.cellsX;
+    const wantRows = Math.max(0, this.cellsY);
+    const wantCols = Math.max(0, this.cellsX);
     while (this.grid.length < wantRows) this.grid.push([]);
     if (this.grid.length > wantRows) this.grid.length = wantRows;
     for (const row of this.grid) {
@@ -355,6 +449,50 @@ export class Level {
     }
     this.gridWidth = wantCols;
     this.gridHeight = wantRows;
+    // 行/列被裁剪或补齐后，旧的非规范原始行不再适用
+    this.gridRaw = [];
+    this.gridDirty = new Set(this.grid.map((_, i) => i));
+  }
+
+  /** 完整状态快照（用于 F7 尺寸调整等整关级撤销） */
+  snapshot() {
+    return {
+      header: { ...this.header },
+      headerRaw: [...this.headerRaw],
+      grid: this.grid.map((row) => [...row]),
+      gridRaw: [...this.gridRaw],
+      gridDirty: [...this.gridDirty],
+      gridWidth: this.gridWidth,
+      gridHeight: this.gridHeight,
+      hasBlocksStart: this.hasBlocksStart,
+      hasBlocksEnd: this.hasBlocksEnd,
+      _hasFinalNewline: this._hasFinalNewline,
+      newline: this.newline,
+      bom: this.bom,
+      tail: this.tail.map(cloneTailEntry),
+      warnings: this.warnings.map(cloneWarning),
+      dirty: this.dirty,
+    };
+  }
+
+  restore(snap) {
+    this.header = { ...snap.header };
+    this.headerRaw = [...snap.headerRaw];
+    this.grid = snap.grid.map((row) => [...row]);
+    this.gridRaw = snap.gridRaw ? [...snap.gridRaw] : [];
+    this.gridDirty = new Set(snap.gridDirty || []);
+    this.gridWidth = snap.gridWidth;
+    this.gridHeight = snap.gridHeight;
+    this.hasBlocksStart = snap.hasBlocksStart;
+    this.hasBlocksEnd = snap.hasBlocksEnd;
+    this._hasFinalNewline = snap._hasFinalNewline;
+    this.newline = snap.newline;
+    this.bom = snap.bom;
+    this.tail = snap.tail.map(cloneTailEntry);
+    this.items = this.tail.filter((e) => e.kind === 'item').map((e) => e.item);
+    this.settings = new Map(this.tail.filter((e) => e.kind === 'setting').map((e) => [e.setting.key, e.setting]));
+    this.warnings = snap.warnings.map(cloneWarning);
+    this.dirty = snap.dirty;
   }
 
   /** 生成文本（未修改行原样输出） */
@@ -363,16 +501,31 @@ export class Level {
     for (let i = 0; i < 10; i++) {
       const field = HEADER_FIELDS[i];
       const v = this.header[field.key];
+      const raw = this.headerRaw[i];
+      if (raw != null) {
+        // 数值字段即使原始写法非规范（0640、5.0）也保留，只要数值没被改动
+        if (field.type === 'text') {
+          if (String(v ?? '') === raw) { out.push(raw); continue; }
+        } else if (Number.isFinite(Number(v)) && toNumber(raw) === Number(v)) {
+          out.push(raw);
+          continue;
+        }
+      }
       if (field.type === 'text') out.push(String(v ?? ''));
       else out.push(numberText(v));
     }
-    out.push('BlocksDataStart');
-    for (const row of this.grid) {
-      let s = '';
-      for (let c = 0; c < row.length; c++) s += encodeBlock(row[c]);
-      out.push(s);
+    if (this.hasBlocksStart !== false) {
+      out.push('BlocksDataStart');
+      for (let cy = 0; cy < this.grid.length; cy++) {
+        const row = this.grid[cy];
+        const raw = this.gridRaw[cy];
+        if (raw != null && !this.gridDirty.has(cy)) { out.push(raw); continue; }
+        let s = '';
+        for (let c = 0; c < row.length; c++) s += encodeBlock(row[c]);
+        out.push(s);
+      }
+      if (this.hasBlocksEnd !== false) out.push('BlocksEnd');
     }
-    if (this.hasBlocksEnd !== false) out.push('BlocksEnd');
     for (const entry of this.tail) {
       if (entry.kind === 'item') {
         const it = entry.item;
@@ -385,6 +538,7 @@ export class Level {
       }
     }
     let text = out.join(this.newline);
+    if (this.bom) text = '\ufeff' + text;
     if (this._hasFinalNewline) text += this.newline;
     return text;
   }
@@ -413,6 +567,161 @@ function numberText(v) {
     return String(v);
   }
   return String(v ?? '');
+}
+
+function cloneTailEntry(entry) {
+  if (entry.kind === 'item') return { kind: 'item', item: { ...entry.item } };
+  if (entry.kind === 'setting') return { kind: 'setting', setting: { ...entry.setting } };
+  return { ...entry };
+}
+
+function cloneWarning(w) {
+  const out = { ...w };
+  if (w.vars) out.vars = { ...w.vars };
+  return out;
+}
+
+/** 把 extra 中 start 起的 4 字符坐标替换为新值（保持其余尾部原样） */
+function patchCoordExtra(extra, start, value) {
+  const chars = String(extra || '').split('');
+  while (chars.length < start + 4) chars.push('0');
+  const text = encodeCoord(value);
+  for (let i = 0; i < 4; i++) chars[start + i] = text[i] ?? '0';
+  return chars.join('');
+}
+
+/**
+ * F7 关卡尺寸调整（对齐 GM8 ed_resize_level.gml）。
+ * 参数均为 tiles：新宽高与原点平移（正=向右/向下移动内容）。
+ * 返回 { widthTiles, heightTiles, shiftX, shiftY, dx, dy, oldWidth, oldHeight, warnings }。
+ * 调用前请自行保存 level.snapshot() 以便撤销。
+ */
+export function resizeLevel(level, { widthTiles, heightTiles, shiftX = 0, shiftY = 0 }) {
+  const nx = Math.trunc(Number(widthTiles));
+  const ny = Math.trunc(Number(heightTiles));
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) throw new Error('invalid level size');
+  const w = Math.min(LEVEL_SIZE_LIMITS.maxTilesX, Math.max(LEVEL_SIZE_LIMITS.minTilesX, nx));
+  const h = Math.min(LEVEL_SIZE_LIMITS.maxTilesY, Math.max(LEVEL_SIZE_LIMITS.minTilesY, ny));
+  const tx = Math.trunc(Number(shiftX) || 0);
+  const ty = Math.trunc(Number(shiftY) || 0);
+  const dx = tx * 32;
+  const dy = ty * 32;
+  const oldWidth = level.width;
+  const oldHeight = level.height;
+  const newWidth = w * 32;
+  const newHeight = h * 32;
+
+  const warnings = [];
+  if (tx < 0 || ty < 0 || oldWidth + dx > newWidth || oldHeight + dy > newHeight) {
+    warnings.push('resize.warnOutside');
+  }
+  if (nx !== w || ny !== h) warnings.push('resize.warnClamped');
+
+  // 物件全部随原点平移；区域/端点字段按 GM8 ed_resize_level.gml 逐项联动
+  for (const it of level.items) {
+    it.x += dx;
+    it.y += dy;
+    if (it.cat === 0 && (it.code === 40 || it.code === 41)) {
+      let extra = it.extra || '';
+      const tailX = decodeCoord(extra.slice(0, 4)) + dx;
+      const tailY = decodeCoord(extra.slice(4, 8)) + dy;
+      extra = patchCoordExtra(extra, 0, tailX);
+      extra = patchCoordExtra(extra, 4, tailY);
+      it.extra = extra;
+    } else if (it.cat === 2 && it.code === 32) {
+      let extra = it.extra || '';
+      const target = Math.max(decodeCoord(extra.slice(0, 4)) + dy, -64);
+      extra = patchCoordExtra(extra, 0, target);
+      const type = Number(extra[5]) || 0;
+      if (type === 2) {
+        const endX = decodeCoord(extra.slice(6, 10)) + dx;
+        const endY = decodeCoord(extra.slice(10, 14)) + dy;
+        extra = patchCoordExtra(extra, 6, endX);
+        extra = patchCoordExtra(extra, 10, endY);
+      }
+      it.extra = extra;
+    } else if (it.cat === 2 && it.code === 33) {
+      let extra = it.extra || '';
+      const height = decodeCoord(extra.slice(8, 12));
+      if (height > -64) {
+        extra = patchCoordExtra(extra, 8, Math.max(height + dy, -63));
+        it.extra = extra;
+      }
+    } else if (it.cat === 2 && it.code === 34) {
+      let extra = it.extra || '';
+      const endX = decodeCoord(extra.slice(0, 4)) + dx;
+      const endY = decodeCoord(extra.slice(4, 8)) + dy;
+      extra = patchCoordExtra(extra, 0, endX);
+      extra = patchCoordExtra(extra, 4, endY);
+      it.extra = extra;
+    } else if (it.cat === 4) {
+      it.exitX = (Number(it.exitX) || 0) + dx;
+      it.exitY = (Number(it.exitY) || 0) + dy;
+    }
+    it.dirty = true;
+  }
+
+  // 水位 / 自动流体目标高度（ed_resize_level.gml 32-36 行）
+  level.setHeader('waterLevel', (Number(level.header.waterLevel) || 0) + dy);
+  if (level.getSetting('auto', 0)) {
+    const t1 = Math.max(level.getSetting('T1', 0) + dy, -64);
+    level.setSetting('T1', t1);
+    const t2 = level.getSetting('T2', -64);
+    if (t2 > -64) level.setSetting('T2', Math.max(t2 + dy, -63));
+  }
+
+  // 地形迁移：新网格 (tilesX+1)*(tilesY+1) 格，按 tile 平移，越界丢弃
+  const cols = w + 1;
+  const rows = h + 1;
+  const newGrid = Array.from({ length: rows }, () => new Array(cols).fill(0));
+  const oldGrid = level.grid;
+  for (let cy = 0; cy < oldGrid.length; cy++) {
+    const dcy = cy + ty;
+    if (dcy < 0 || dcy >= rows) continue;
+    const src = oldGrid[cy] || [];
+    for (let cx = 0; cx < src.length; cx++) {
+      const dcx = cx + tx;
+      if (dcx < 0 || dcx >= cols) continue;
+      newGrid[dcy][dcx] = src[cx] | 0;
+    }
+  }
+
+  level.setHeader('width', newWidth);
+  level.setHeader('height', newHeight);
+  level.grid = newGrid;
+  level.gridWidth = cols;
+  level.gridHeight = rows;
+  level.gridRaw = [];
+  level.gridDirty = new Set(newGrid.map((_, i) => i));
+  level.hasBlocksStart = true;
+  level.hasBlocksEnd = true;
+  level.dirty = true;
+
+  return {
+    widthTiles: w, heightTiles: h, shiftX: tx, shiftY: ty,
+    dx, dy, oldWidth, oldHeight,
+    newWidth, newHeight, warnings,
+  };
+}
+
+/** 通道连接（cat 4）在编辑器中的入口坐标：入口朝上（dirIn=1）时文件里的 y 比编辑器 y 大 32 */
+export function pipeEditorPos(item) {
+  if (!item || item.cat !== 4) return { x: item ? item.x : 0, y: item ? item.y : 0 };
+  return { x: item.x, y: item.dirIn === 1 ? item.y - 32 : item.y };
+}
+
+/** 反向：编辑器入口 y + 方向 -> 文件写入 y（Save_Script_Passage 的朝上偏移） */
+export function pipeStoredY(editorY, dirIn) {
+  return dirIn === 1 ? editorY + 32 : editorY;
+}
+
+/** GM8 ed_passage_reindex：按编辑器入口坐标 (x, y) 升序排序并以此作为配对编号顺序 */
+export function sortedPassages(items) {
+  return items
+    .filter((it) => it.cat === 4)
+    .map((it) => ({ it, pos: pipeEditorPos(it) }))
+    .sort((a, b) => a.pos.x - b.pos.x || a.pos.y - b.pos.y || a.it.lineIndex - b.it.lineIndex)
+    .map((e) => e.it);
 }
 
 function toNumber(s) {

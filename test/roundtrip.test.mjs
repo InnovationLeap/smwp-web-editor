@@ -6,8 +6,11 @@ import vm from 'node:vm';
 import {
   Level, decodeCoord, encodeCoord, decodeBlockPair, encodeBlock,
   decodeLevelFile, encodeLevelFile, validateLevel, CURRENT_VERSION,
+  blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
+  encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, toEditor, toStored } from '../js/items.js';
+import { readExtra, writeExtra, toEditor, toStored, paletteCodes, isValidPlaceableObject } from '../js/items.js';
+import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 
 const HERE = import.meta.dirname;
 const FIXTURES = path.join(HERE, 'fixtures');
@@ -155,4 +158,270 @@ test('全景图特殊素材清单包含 GM82 精灵库', () => {
     's_enemiesblock2', 's_enemiesblock3', 's_platforms', 's_platformlabels',
   ];
   for (const bank of required) assert.ok(banks[bank] && banks[bank].frames > 0, `缺少 ${bank}`);
+});
+
+test('FIX-01 新建关卡 lightobject 为 71 位', () => {
+  const text = blankLevelText();
+  const lv = Level.parse(text, 'new.smwl');
+  const light = lv.settings.get('lightobject').value;
+  assert.equal(light.length, 71);
+  assert.equal(light, '0'.repeat(71));
+  assert.equal(Level.parse(lv.serialize()).settings.get('lightobject').value.length, 71);
+  assert.equal(lv.width, 3200);
+  assert.equal(lv.height, 480);
+  assert.equal(lv.gridWidth, 101);
+  assert.equal(lv.gridHeight, 16);
+});
+
+test('FIX-11 round-trip 边界：BOM、非规范头部数字、未改网格行、缺 BlocksDataStart、18 字符 cat4', async () => {
+  const bom = '\ufeff';
+  const grid = '1a00';
+  const text = bom + [
+    '0640', '0480', 'Name', '', '0600', '5.0', '5', '800', '0', '1',
+    'BlocksDataStart',
+    grid,
+    'BlocksEnd',
+    'version=1713',
+    '4' + '0000' + '0000' + '0000' + '0000' + '0',
+  ].join('\r\n') + '\r\n';
+  const lv = Level.parse(text, 'edge.smwl');
+  assert.equal(lv.bom, true);
+  assert.equal(lv.width, 640);
+  assert.equal(lv.gridWidth, 2);
+  assert.equal(lv.grid[0][0], 46);
+  assert.equal(lv.items.length, 1);
+  assert.equal(lv.items[0].cat, 4);
+  assert.equal(lv.serialize(), text);
+  // 未修改网格行即使包含非规范 Base62 对也原样保留；改该行后才规范化重编码
+  lv.setCell(0, 0, 47);
+  assert.ok(lv.serialize().includes('\r\n4700\r\n'));
+  assert.ok(!lv.serialize().includes('\r\n1a00\r\n'));
+  // BOM 编码为 UTF-8 字节后仍保留
+  const bytes = await encodeLevelFile(text, { compress: false });
+  assert.deepEqual(Array.from(bytes.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+  const back = await decodeLevelFile(bytes, 'edge.smwl');
+  assert.equal(back.text, text);
+
+  // 缺失 BlocksDataStart 的旧档不再凭空补出块区
+  const noBlocks = ['640', '480', 'Old', '', '600', '5', '5', '800', '0', '1', 'version=1713'].join('\n') + '\n';
+  const old = Level.parse(noBlocks, 'old.smwl');
+  assert.equal(old.hasBlocksStart, false);
+  assert.equal(old.serialize(), noBlocks);
+});
+
+test('FIX-03/EDIT-16 resizeLevel 迁移地形/物件/区域/水位并可撤销', async () => {
+  const file = path.join(FIXTURES, 'plain.smwl');
+  const { text } = await decodeLevelFile(new Uint8Array(fs.readFileSync(file)), file);
+  const lv = Level.parse(text, file);
+  lv.setCell(5, 5, 105);
+  lv.setCell(6, 5, 210);
+  lv.setHeader('waterLevel', 800);
+  lv.setSetting('auto', 1);
+  lv.setSetting('T1', 100);
+  lv.setSetting('T2', 200);
+  lv.addItem({ cat: 0, code: 40, x: 100, y: 200, extra: encodeCoord(320) + encodeCoord(100) + '0', raw: '', dirty: true });
+  lv.addItem({
+    cat: 2, code: 32, x: 96, y: 64,
+    extra: writeExtra(2, 32, { target: 100, velocity: 1, type: 2, areaEndX: 320, areaEndY: 480 }, ''),
+    raw: '', dirty: true,
+  });
+  lv.addItem({
+    cat: 2, code: 33, x: 128, y: 64,
+    extra: writeExtra(2, 33, {
+      bgmChange: 0, bgmId: 0, bgpChange: 0, bgpId: 0, linked: 0, waterHeight: 100,
+      weatherChange: 0, rainy: 0, fallingstars: 0, snowy: 0, thunder: 0, windy: 0, darkness: 0, brightness: 0,
+    }, ''),
+    raw: '', dirty: true,
+  });
+  lv.addItem({ cat: 2, code: 34, x: 160, y: 96, extra: encodeCoord(700) + encodeCoord(500), raw: '', dirty: true });
+  lv.addItem({ cat: 4, code: null, x: 64, y: 96, exitX: 640, exitY: 320, dirIn: 1, dirOut: 3, extra: '', raw: '', dirty: true });
+  const beforeText = lv.serialize();
+  const before = lv.snapshot();
+  const fish = lv.items.find((it) => it.cat === 0 && it.code === 40);
+  const fluid = lv.items.find((it) => it.cat === 2 && it.code === 32);
+  const scene = lv.items.find((it) => it.cat === 2 && it.code === 33);
+  const camera = lv.items.find((it) => it.cat === 2 && it.code === 34);
+  const passage = lv.items.find((it) => it.cat === 4);
+
+  const res = resizeLevel(lv, { widthTiles: 30, heightTiles: 20, shiftX: 2, shiftY: 1 });
+  assert.deepEqual(res.warnings, []);
+  assert.equal(lv.width, 960);
+  assert.equal(lv.height, 640);
+  assert.equal(lv.gridWidth, 31);
+  assert.equal(lv.gridHeight, 21);
+  assert.equal(lv.cell(7, 6), 105);
+  assert.equal(lv.cell(8, 6), 210);
+  assert.equal(fish.x, 164);
+  assert.equal(fish.y, 232);
+  assert.deepEqual(readExtra(0, 40, fish.extra), { tailX: 384, tailY: 132, swimType: 0 });
+  assert.deepEqual(readExtra(2, 32, fluid.extra), { target: 132, velocity: 1, type: 2, areaEndX: 384, areaEndY: 512 });
+  assert.equal(readExtra(2, 33, scene.extra).waterHeight, 132);
+  assert.deepEqual(readExtra(2, 34, camera.extra), { camEndX: 764, camEndY: 532 });
+  assert.equal(passage.x, 128);
+  assert.equal(passage.y, 128);
+  assert.equal(passage.exitX, 704);
+  assert.equal(passage.exitY, 352);
+  assert.equal(lv.header.waterLevel, 832);
+  assert.equal(lv.getSetting('T1'), 132);
+  assert.equal(lv.getSetting('T2'), 232);
+
+  // 撤销快照完整恢复（包括地形与原始网格文本）
+  lv.restore(before);
+  assert.equal(lv.serialize(), beforeText);
+  assert.equal(lv.width, 640);
+  assert.equal(lv.height, 480);
+  assert.equal(lv.cell(5, 5), 105);
+  assert.equal(lv.cell(6, 5), 210);
+});
+
+test('EDIT-16 缩小越界给出警告；欠到最小尺寸时夹取；原始快照可恢复被裁地形', async () => {
+  const lv = Level.parse(blankLevelText(960, 640), 'big.smwl');
+  // 在旧边界处放一个方块，缩小到 20x15 tiles 后应被裁剪，但快照能撤销恢复
+  lv.setCell(21, 16, 88);
+  const snap = lv.snapshot();
+  const res = resizeLevel(lv, { widthTiles: 20, heightTiles: 15, shiftX: 0, shiftY: 0 });
+  assert.ok(res.warnings.includes('resize.warnOutside'));
+  assert.equal(lv.width, 640);
+  assert.equal(lv.height, 480);
+  assert.equal(lv.gridWidth, 21);
+  assert.equal(lv.gridHeight, 16);
+  assert.equal(lv.cell(21, 16), 0);
+  lv.restore(snap);
+  assert.equal(lv.cell(21, 16), 88);
+
+  const clamped = resizeLevel(lv, { widthTiles: 1, heightTiles: 1, shiftX: 0, shiftY: 0 });
+  assert.equal(clamped.widthTiles, 20);
+  assert.equal(clamped.heightTiles, 15);
+  assert.ok(clamped.warnings.includes('resize.warnClamped'));
+});
+
+test('FIX-03 负数/非法宽高不抛错且不破坏状态', () => {
+  const lv = Level.parse(blankLevelText(), 'new.smwl');
+  const beforeText = lv.serialize();
+  const before = lv.snapshot();
+  assert.equal(lv.setHeader('width', -1), false);
+  assert.equal(lv.setHeader('height', NaN), false);
+  assert.equal(lv.width, 3200);
+  assert.equal(lv.height, 480);
+  assert.equal(lv.gridWidth, 101);
+  assert.equal(lv.gridHeight, 16);
+  assert.equal(lv.serialize(), beforeText);
+  assert.equal(lv.setHeader('width', 0), true);
+  assert.equal(lv.width, 0);
+  assert.equal(lv.gridWidth, 1);
+  assert.ok(Array.isArray(lv.grid[0]));
+});
+
+test('FIX-04 设置项快照撤销/重做保真，缺失项撤销后删除', async () => {
+  const file = path.join(FIXTURES, 'plain.smwl');
+  const { text } = await decodeLevelFile(new Uint8Array(fs.readFileSync(file)), file);
+  const lv = Level.parse(text, file);
+  const s0 = lv.captureSetting('version');
+  lv.setSetting('version', 1715);
+  const s1 = lv.captureSetting('version');
+  lv.setSetting('version', 1720);
+  const s2 = lv.captureSetting('version');
+  lv.restoreSetting(s0);
+  assert.equal(lv.settings.get('version').value, '1713');
+  assert.equal(lv.settings.get('version').dirty, false);
+  assert.ok(lv.serialize().includes('version=1713'));
+  lv.restoreSetting(s2);
+  assert.equal(lv.settings.get('version').value, 1720);
+  lv.restoreSetting(s1);
+  assert.equal(lv.settings.get('version').value, 1715);
+  assert.ok(lv.serialize().includes('version=1715'));
+
+  const missing = lv.captureSetting('newKeyForTest');
+  assert.equal(missing.exists, false);
+  lv.setSetting('newKeyForTest', 1);
+  assert.equal(lv.settings.has('newKeyForTest'), true);
+  lv.restoreSetting(missing);
+  assert.equal(lv.settings.has('newKeyForTest'), false);
+  assert.ok(!lv.tail.some((e) => e.kind === 'setting' && e.setting.key === 'newKeyForTest'));
+  assert.ok(!lv.serialize().includes('newKeyForTest'));
+});
+
+test('FIX-05 坐标范围校验边界', () => {
+  assert.equal(COORD_MIN, -999);
+  assert.equal(COORD_MAX, 61999);
+  for (const v of [-999, 0, 31, 61999]) assert.equal(isValidCoordValue(v), true, String(v));
+  for (const v of [-1000, 62000, 1.5, NaN, Infinity]) assert.equal(isValidCoordValue(v), false, String(v));
+  assert.equal(decodeCoord(encodeCoord(62000)), 61999);
+  assert.equal(decodeCoord(encodeCoord(-1000)), -999);
+});
+
+test('FIX-06 setCell 拒绝负坐标并同步网格尺寸，FIX-02/FIX-07 面板与放置校验', async () => {
+  const file = path.join(FIXTURES, 'plain.smwl');
+  const { text } = await decodeLevelFile(new Uint8Array(fs.readFileSync(file)), file);
+  const lv = Level.parse(text, file);
+  assert.equal(lv.setCell(1, -1, 9), false);
+  assert.equal(lv.setCell(-1, 1, 9), false);
+  const oldRows = lv.gridHeight;
+  assert.equal(lv.setCell(25, oldRows + 4, 9), true);
+  assert.equal(lv.gridHeight, oldRows + 5);
+  assert.equal(lv.gridWidth, 26);
+  const re = Level.parse(lv.serialize(), 're.smwl');
+  assert.equal(re.cell(25, oldRows + 4), 9);
+  assert.equal(re.gridHeight, oldRows + 5);
+  assert.equal(re.gridWidth, 26);
+
+  assert.deepEqual(paletteCodes(2), [17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]);
+  assert.ok(!paletteCodes(2).includes(21));
+  assert.ok(!paletteCodes(2).includes(1));
+  assert.equal(isValidPlaceableObject(4, null), false);
+  assert.equal(isValidPlaceableObject(4, undefined), false);
+  assert.equal(isValidPlaceableObject(0, NaN), false);
+  assert.equal(isValidPlaceableObject(2, 34), true);
+  assert.equal(isValidPlaceableObject(2, 17), true);
+  assert.equal(isValidPlaceableObject(2, 21), false);
+  assert.equal(isValidPlaceableObject(2, 5), false);
+  assert.equal(isValidPlaceableObject(2, 200), false);
+  assert.equal(isValidPlaceableObject(0, 1), true);
+});
+
+test('保存历史在无 IndexedDB 环境优雅降级', async () => {
+  assert.equal(typeof indexedDB, 'undefined');
+  const added = await addHistoryEntry({ name: 'a.smwl', format: 'gzip', bytes: new Uint8Array([1, 2]), limit: 5 });
+  assert.equal(added.stored, false);
+  assert.deepEqual(await listHistory(), []);
+  assert.equal(await pruneHistory(5), 0);
+  assert.equal(await clearHistory(), 0);
+});
+
+test('PARAM-01 通道连接行格式、逐字段解析、朝上入口 y 偏移与重排顺序', () => {
+  const item = {
+    cat: 4, code: null, x: 64, y: 192, exitX: 320, exitY: 160,
+    dirIn: 1, dirOut: 3, extra: '', raw: '', dirty: true,
+  };
+  const line = encodeItemLine(item);
+  assert.equal(line.length, 19);
+  assert.equal(line, '4' + encodeCoord(64) + encodeCoord(192) + encodeCoord(320) + encodeCoord(160) + '13');
+  const parsed = parseItemLine(line, 0);
+  assert.equal(parsed.cat, 4);
+  assert.equal(parsed.x, 64);
+  assert.equal(parsed.y, 192);
+  assert.equal(parsed.exitX, 320);
+  assert.equal(parsed.exitY, 160);
+  assert.equal(parsed.dirIn, 1);
+  assert.equal(parsed.dirOut, 3);
+  // 未修改的原始行原样回写
+  const lv = Level.parse(blankLevelText(), 'pipe.smwl');
+  lv.addItem({ ...item });
+  const out = lv.serialize();
+  const again = Level.parse(out, 'pipe.smwl');
+  const got = again.items.find((it) => it.cat === 4);
+  assert.ok(got);
+  assert.equal(again.serialize().includes(line), true);
+  assert.deepEqual(parsed.raw, line);
+
+  assert.deepEqual(pipeEditorPos(item), { x: 64, y: 160 });
+  assert.equal(pipeStoredY(160, 1), 192);
+  assert.deepEqual(pipeEditorPos({ ...item, y: 192, dirIn: 0 }), { x: 64, y: 192 });
+  assert.equal(pipeStoredY(192, 0), 192);
+
+  const a = { cat: 4, x: 320, y: 100, dirIn: 0, lineIndex: 1 };
+  const b = { cat: 4, x: 64, y: 200, dirIn: 0, lineIndex: 2 };
+  const c = { cat: 4, x: 64, y: 96, dirIn: 0, lineIndex: 3 };
+  assert.deepEqual(sortedPassages([a, b, c]).map((p) => [p.x, p.y]), [[64, 96], [64, 200], [320, 100]]);
+  assert.deepEqual(sortedPassages([a, b, c]).map((p) => p.lineIndex), [3, 2, 1]);
 });

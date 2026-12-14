@@ -11,6 +11,15 @@
 
 import { decodeCoord, encodeCoord } from './level.js';
 
+/** 可作为「普通物件」放置的类别/编号校验（cat 4 通道连接需专用向导与字段，不能走通用放置） */
+export function isValidPlaceableObject(cat, code) {
+  if (![0, 1, 2, 3].includes(cat)) return false;
+  if (!Number.isInteger(code) || code <= 0) return false;
+  // 标记：只允许当前 GM8 面板可放置的 17–20、22–34；1–16、21 等旧档编号只读保留
+  if (cat === 2) return (code >= 17 && code <= 20) || (code >= 22 && code <= 34);
+  return true;
+}
+
 /** 编辑器坐标补正：cat -> code -> [loadDx, loadDy]；未列出的物件为 [0,0] */
 const OFFSETS = {
   0: {
@@ -133,7 +142,8 @@ export function paletteCodes(cat) {
     list.push(44, 45, 46);
     return list;
   }
-  if (cat === 2) return Array.from({ length: 34 }, (_, i) => i + 1);
+  // GM8 当前标记面板：17–20、22–34（coto 1–16、21 为旧档兼容项，只读显示，不在面板提供）
+  if (cat === 2) return [...Array.from({ length: 4 }, (_, i) => 17 + i), ...Array.from({ length: 13 }, (_, i) => 22 + i)];
   if (cat === 3) {
     const frames = (banks.s_edbonusbank && banks.s_edbonusbank.frames) || 27;
     return Array.from({ length: frames }, (_, i) => i + 1);
