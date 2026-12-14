@@ -11,6 +11,7 @@ import {
 } from '../js/level.js';
 import { readExtra, writeExtra, toEditor, toStored, paletteCodes, isValidPlaceableObject } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
+import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 
 const HERE = import.meta.dirname;
 const FIXTURES = path.join(HERE, 'fixtures');
@@ -424,4 +425,130 @@ test('PARAM-01 通道连接行格式、逐字段解析、朝上入口 y 偏移�
   const c = { cat: 4, x: 64, y: 96, dirIn: 0, lineIndex: 3 };
   assert.deepEqual(sortedPassages([a, b, c]).map((p) => [p.x, p.y]), [[64, 96], [64, 200], [320, 100]]);
   assert.deepEqual(sortedPassages([a, b, c]).map((p) => p.lineIndex), [3, 2, 1]);
+});
+
+test('PAL-06 名称表：228/229 阴阳修正、049/143–146 补名、当前调色板名称齐全', () => {
+  const src = fs.readFileSync(path.join(HERE, '..', 'js', 'manifest.js'), 'utf8');
+  const sandbox = { window: {} };
+  vm.runInNewContext(src, sandbox);
+  const manifest = sandbox.window.SMWP_MANIFEST;
+  const names = manifest.names;
+  assert.equal(names['049'], '喷火枪');
+  assert.equal(names['143'], '墓碑');
+  assert.match(names['144'], /坦克轮子/);
+  assert.match(names['145'], /坦克轮子/);
+  assert.match(names['146'], /坦克轮子/);
+  assert.equal(names['228'], '开关砖（阳）');
+  assert.equal(names['229'], '开关砖（阴）');
+  const prev = globalThis.SMWP_MANIFEST;
+  globalThis.SMWP_MANIFEST = manifest;
+  try {
+    for (const cat of [0, 1, 2, 3]) {
+      for (const code of paletteCodes(cat)) {
+        const key = String(cat) + String(code).padStart(2, '0');
+        assert.ok(names[key], '调色板物件缺少名称: ' + key);
+      }
+    }
+  } finally {
+    if (prev === undefined) delete globalThis.SMWP_MANIFEST;
+    else globalThis.SMWP_MANIFEST = prev;
+  }
+});
+
+test('SET-04 旧关卡缺失设置按 version 推断生效值且不改写原始行', () => {
+  const make = (version, lines = []) => {
+    const header = ['640', '480', 'Level', '', '600', '5', '5', '800', '13', '600'];
+    const body = ['BlocksDataStart', 'BlocksEnd'];
+    if (version != null) body.push('version=' + version);
+    body.push(...lines);
+    const text = header.concat(body).join('\n') + '\n';
+    return { text, lv: Level.parse(text, 't.smwl') };
+  };
+  // layerord 缺失时按版本推断
+  assert.equal(make(1499).lv.getSetting('layerord', 2), 0);
+  assert.equal(make(1500).lv.getSetting('layerord', 2), 1);
+  assert.equal(make(1599).lv.getSetting('layerord', 2), 1);
+  assert.equal(make(1600).lv.getSetting('layerord', 2), 2);
+  assert.equal(make(null).lv.getSetting('layerord', 2), 0);
+  // 显式 0/1/2 优先；非法值走版本推断
+  assert.equal(make(1499, ['layerord=1']).lv.getSetting('layerord', 2), 1);
+  assert.equal(make(1600, ['layerord=9']).lv.getSetting('layerord', 2), 2);
+  // <1700 强制 MFbeet=0、fastretry=0（即便文件写了 1）；缺失 version 同理
+  const old = make(1699, ['MFbeet=1', 'fastretry=1']);
+  assert.equal(old.lv.getSetting('MFbeet', 0), 0);
+  assert.equal(old.lv.getSetting('fastretry', 0), 0);
+  assert.equal(old.lv.getSetting('celeste', 1), 1);
+  assert.equal(old.lv.serialize(), old.text);
+  const noVer = make(null, ['MFbeet=1', 'fastretry=1']);
+  assert.equal(noVer.lv.getSetting('MFbeet', 0), 0);
+  assert.equal(noVer.lv.getSetting('fastretry', 0), 0);
+  // >=1700 使用文件值，缺失时用编辑器默认
+  const mid = make(1700);
+  assert.equal(mid.lv.getSetting('MFbeet', 0), 1);
+  assert.equal(mid.lv.getSetting('fastretry', 0), 0);
+  assert.equal(mid.lv.getSetting('celeste', 0), 1);
+  assert.equal(mid.lv.getSetting('velocity', 0), 1);
+  assert.equal(mid.lv.getSetting('T2', 0), -64);
+  assert.equal(mid.lv.serialize(), mid.text);
+  const explicit = make(1712, ['MFbeet=0', 'fastretry=1', 'celeste=0']);
+  assert.equal(explicit.lv.getSetting('MFbeet', 0), 0);
+  assert.equal(explicit.lv.getSetting('fastretry', 0), 1);
+  assert.equal(explicit.lv.getSetting('celeste', 0), 0);
+  const v1712 = make(1712);
+  assert.equal(v1712.lv.getSetting('layerord', 0), 2);
+});
+
+test('EDIT-03 同格占位规则：敌人/景物/奖励互斥、模仿者特例、标记去重、LEVEL END 独占', () => {
+  const mk = (cat, code, cx, cy, extra = '') => {
+    const [x, y] = toStored(cat, code, cx * 32, cy * 32);
+    return { cat, code, x, y, extra };
+  };
+  const cell = [3, 4];
+  // 敌人同格一个，且不能落于奖励格
+  assert.equal(placementConflict([mk(0, 1, 3, 4)], 0, 2, ...cell), 'toast.conflictEnemy');
+  assert.equal(placementConflict([mk(0, 1, 3, 4)], 3, 1, ...cell), 'toast.conflictEnemy');
+  assert.equal(placementConflict([mk(3, 1, 3, 4)], 0, 1, ...cell), 'toast.conflictBonus');
+  // 多轨探照灯 20 / 金飞龟 39 允许同格多条
+  assert.equal(placementConflict([mk(0, 20, 3, 4, '032090001')], 0, 20, ...cell), null);
+  assert.equal(placementConflict([mk(0, 39, 3, 4, '032090001')], 0, 39, ...cell), null);
+  // 奖励同格一个
+  assert.equal(placementConflict([mk(3, 1, 3, 4)], 3, 2, ...cell), 'toast.conflictBonus');
+  // 景物同格一个；模仿者可叠在非 42 景物上；同格不能再有模仿者；非模仿者不能放模仿者格
+  assert.equal(placementConflict([mk(1, 1, 3, 4)], 1, 2, ...cell), 'toast.conflictScenery');
+  assert.equal(placementConflict([mk(1, 1, 3, 4)], 1, 42, ...cell), null);
+  assert.equal(placementConflict([mk(1, 42, 3, 4)], 1, 42, ...cell), 'toast.conflictScenery');
+  assert.equal(placementConflict([mk(1, 42, 3, 4)], 1, 1, ...cell), 'toast.conflictScenery');
+  // 标记：不同编号可叠放，同编号不重复；LEVEL END(17) 独占
+  assert.equal(placementConflict([mk(2, 19, 3, 4)], 2, 20, ...cell), null);
+  assert.equal(placementConflict([mk(2, 19, 3, 4)], 2, 19, ...cell), 'toast.conflictMark');
+  assert.equal(placementConflict([mk(2, 19, 3, 4)], 2, 17, ...cell), 'toast.conflictLevelEnd');
+  assert.equal(placementConflict([mk(2, 17, 3, 4)], 2, 19, ...cell), 'toast.conflictLevelEnd');
+  // 不同类别可叠放（除敌人↔奖励）
+  assert.equal(placementConflict([mk(0, 1, 3, 4)], 1, 1, ...cell), null);
+  assert.equal(placementConflict([mk(0, 1, 3, 4)], 2, 18, ...cell), null);
+  // 不同格不冲突；非法编号仍拒绝
+  assert.equal(placementConflict([mk(0, 1, 5, 6)], 0, 2, ...cell), null);
+  assert.equal(placementConflict([], 2, 21, ...cell), 'toast.placeInvalid');
+});
+
+test('EDIT-05 右键删除类别判定（景物/模仿者、实心↔封顶、A/B、旧桥）', () => {
+  // 景物：选中 42 只删 42；选中普通景物可删任意普通景物（非 42）
+  assert.equal(canDeleteScenery(42, 42), true);
+  assert.equal(canDeleteScenery(42, 1), false);
+  assert.equal(canDeleteScenery(1, 42), false);
+  assert.equal(canDeleteScenery(1, 2), true);
+  assert.equal(canDeleteScenery(2, 2), true);
+  // 标记
+  assert.equal(canDeleteMark(18, 18), true);
+  assert.equal(canDeleteMark(18, 22), true);
+  assert.equal(canDeleteMark(22, 18), true);
+  assert.equal(canDeleteMark(18, 31), true);
+  assert.equal(canDeleteMark(22, 31), true);
+  assert.equal(canDeleteMark(31, 18), false);
+  assert.equal(canDeleteMark(28, 29), true);
+  assert.equal(canDeleteMark(29, 28), true);
+  assert.equal(canDeleteMark(25, 5), true);
+  assert.equal(canDeleteMark(25, 21), true);
+  assert.equal(canDeleteMark(25, 17), false);
+  assert.equal(canDeleteMark(19, 20), false);
 });

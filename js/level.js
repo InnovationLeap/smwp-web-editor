@@ -191,6 +191,15 @@ const SETTINGS_INT_KEYS = new Set([
 ]);
 const SETTINGS_RAW_KEYS = new Set(['T1', 'T2', 'velocity', 'delay', 'lightobject', 'version']);
 
+/** 编辑器默认设置（rooms/editor_level/code.gml）；缺失字段按 GM8 规则推断生效值 */
+const SETTING_DEFAULTS = {
+  modifiedmov: 1, rotodisclay: 0, lava: 0, auto: 0, advswitch: 0, fastretry: 0,
+  MFbeet: 1, celeste: 1, pipeout: 0, fastpass: 0, huddisplay: 0,
+  rainy: 0, fallingstars: 0, snowy: 0, thunder: 0, windy: 0, darkness: 0, brightness: 0,
+  topdeath: 0, stunblock: 0, layerord: 2,
+  T1: 0, T2: -64, velocity: 1, delay: 0,
+};
+
 /** 物件行可解析的最短长度（cat 0-3：1 + 2 + 4 + 4） */
 const ITEM_MIN_LEN = 11;
 
@@ -385,9 +394,36 @@ export class Level {
   }
 
   getSetting(key, fallback = 0) {
+    const eff = this.getEffectiveSetting(key);
+    if (eff !== undefined) return eff;
+    return fallback;
+  }
+
+  /** 按 GM8 Load_Script_Masta.gml 300-372 行的规则计算生效值（不改写原始行） */
+  getEffectiveSetting(key) {
     const s = this.settings.get(key);
-    if (!s) return fallback;
-    return toNumber(s.value);
+    const hasVersion = this.settings.has('version');
+    const version = hasVersion ? toNumber(this.settings.get('version').value) : null;
+    if (key === 'layerord') {
+      const raw = s ? toNumber(s.value) : null;
+      if (raw === 0 || raw === 1 || raw === 2) return raw;
+      if (version == null) return 0;
+      if (version < 1500) return 0;
+      if (version < 1600) return 1;
+      return 2;
+    }
+    if (key === 'MFbeet' || key === 'fastretry') {
+      // version < 1700（或缺失 version）时 GM8 强制为 0，即使文件里写了 1
+      if (version == null || version < 1700) return 0;
+      if (s) return key === 'MFbeet' ? (toNumber(s.value) === 0 ? 0 : 1) : (toNumber(s.value) ? 1 : 0);
+      return key === 'MFbeet' ? 1 : 0;
+    }
+    if (key === 'celeste') {
+      if (!s) return 1;
+      return toNumber(s.value) === 0 ? 0 : 1;
+    }
+    if (s) return toNumber(s.value);
+    return key in SETTING_DEFAULTS ? SETTING_DEFAULTS[key] : undefined;
   }
 
   /** 记录某个设置项当前的值/原始行/位置，供撤销重做使用（深拷贝，不共享对象） */

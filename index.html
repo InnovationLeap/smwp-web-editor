@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261214y">
+<link rel="stylesheet" href="css/app.css?v=20261214z">
 </head>
 <body>
 <header id="topbar">
@@ -27,11 +27,11 @@
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h8V3"/><path d="M8 21v-7h8v7"/></svg>
       <span data-i18n="btn.save">保存 .smwl</span>
     </button>
-    <button id="btn-save-plain" data-i18n-title="btn.plain">
+    <button id="btn-save-plain" data-i18n-title="btn.plain" hidden>
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/></svg>
       <span data-i18n="btn.plain">明文</span>
     </button>
-    <button id="btn-json" data-i18n-title="btn.json">
+    <button id="btn-json" data-i18n-title="btn.json" hidden>
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4C7 4 7 6 7 8s-2 2-2 4 2 2 2 4 2 4 2 4"/><path d="M15 4c2 0 2 2 2 4s2 2 2 4-2 2-2 4-2 4-2 4"/></svg>
       <span data-i18n="btn.json">JSON</span>
     </button>
@@ -57,6 +57,7 @@
     <span id="zoom-label" class="mono">100%</span>
     <label class="chk"><input type="checkbox" id="chk-grid" checked><span data-i18n="btn.grid">网格</span></label>
     <label class="chk"><input type="checkbox" id="chk-icons" checked><span data-i18n="btn.icons">图标</span></label>
+    <label class="chk"><input type="checkbox" id="chk-solid" checked><span data-i18n="btn.solid">实心</span></label>
     <button id="btn-eraser" class="eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 21-4-4a2 2 0 0 1 0-2.8L14 3a2 2 0 0 1 2.8 0l4.2 4.2a2 2 0 0 1 0 2.8L10 21z"/><path d="m10.5 6.5 7 7"/><path d="M7 21h14"/></svg>
       <span data-i18n="btn.eraser">橡皮擦</span>
@@ -95,6 +96,7 @@
   <section id="stage">
     <canvas id="canvas"></canvas>
     <div id="hint" class="hint" data-i18n="hint.open">打开一个 .smwl 关卡开始编辑</div>
+    <div id="solid-badge" class="solid-badge hidden" data-i18n="solid.hidden">实心已隐藏（INVISIBLE SOLID）</div>
     <div id="drop" class="drop" data-i18n="drop.hint">松开以读取关卡文件</div>
     <div id="stage-tools" class="stage-tools">
       <button id="m-eraser" class="icon-btn eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser">
@@ -141,7 +143,7 @@
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261214y"></script>
-<script type="module" src="js/app.js?v=20261214y"></script>
+<script src="js/manifest.js?v=20261214z"></script>
+<script type="module" src="js/app.js?v=20261214z"></script>
 </body>
 </html>

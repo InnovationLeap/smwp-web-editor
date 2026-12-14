@@ -16,6 +16,7 @@ import {
 } from './items.js';
 import { t, setLang, getLang, initLang, applyStatic } from './i18n.js';
 import { addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory } from './history.js';
+import { placementConflict, canDeleteScenery, canDeleteMark } from './rules.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const MANIFEST = window.SMWP_MANIFEST || { banks: {}, blockCells: {}, blockPages: [], names: {} };
@@ -59,6 +60,7 @@ const state = {
   hover: { cx: -1, cy: -1 },
   showGrid: true,
   showIcons: true,
+  showSolid: true,
   pixelCanvas: true,
   showCode: false,
   showBackground: true,
@@ -148,6 +150,7 @@ const PANO_SOLID_KEY = 'smwp.panoramaSolid';
 const PANO_AUTOSCROLL_KEY = 'smwp.panoramaAutoscroll';
 const COMPRESS_SAVE_KEY = 'smwp.compressSave';
 const HISTORY_LIMIT_KEY = 'smwp.historyLimit';
+const SHOW_SOLID_KEY = 'smwp.showSolid';
 
 function initRenderPrefs() {
   try {
@@ -158,9 +161,11 @@ function initRenderPrefs() {
     state.panoramaSolid = localStorage.getItem(PANO_SOLID_KEY) === '1';
     state.panoramaAutoscroll = localStorage.getItem(PANO_AUTOSCROLL_KEY) === '1';
     state.compressSave = localStorage.getItem(COMPRESS_SAVE_KEY) !== '0';
+    state.showSolid = localStorage.getItem(SHOW_SOLID_KEY) !== '0';
     const hl = localStorage.getItem(HISTORY_LIMIT_KEY);
     if (hl != null && Number.isFinite(Number(hl))) state.historyLimit = Math.max(0, Math.min(50, Math.trunc(Number(hl))));
   } catch { /* ignore */ }
+  syncShowSolidUI();
 }
 
 function setCompressSave(on) {
@@ -207,6 +212,22 @@ function toggleDrawBackground() {
 function setPixelCanvas(on) {
   state.pixelCanvas = !!on;
   try { localStorage.setItem(PIXEL_CANVAS_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+  requestRender();
+}
+
+function syncShowSolidUI() {
+  const top = $('#chk-solid');
+  if (top) top.checked = state.showSolid;
+  const ed = $('#ed-solid');
+  if (ed) ed.checked = state.showSolid;
+  const badge = $('#solid-badge');
+  if (badge) badge.classList.toggle('hidden', state.showSolid);
+}
+
+function setShowSolid(on) {
+  state.showSolid = !!on;
+  try { localStorage.setItem(SHOW_SOLID_KEY, state.showSolid ? '1' : '0'); } catch { /* ignore */ }
+  syncShowSolidUI();
   requestRender();
 }
 
@@ -1539,6 +1560,7 @@ function renderPalette() {
       state.pipeWizard = null;
       state.accurate = null;
       state.selected = null;
+      if (cat === 2 && (code === 18 || code === 22 || code === 31) && !state.showSolid) setShowSolid(true);
       buildItemPane();
       renderPalette();
       updateStatus(t('toast.pickObj', { label: itemDisplayName(cat, code) }));
@@ -1734,7 +1756,7 @@ function buildLevelPane() {
     row.innerHTML = `<label>${t(`fluid.${key}`)}</label>`;
     const input = document.createElement('input');
     input.type = 'number';
-    input.value = lv.settings.has(key) ? lv.settings.get(key).value : 0;
+    input.value = lv.getSetting(key, 0);
     input.onchange = () => setSettingValue(key, Number(input.value));
     row.appendChild(input);
     fluid.appendChild(row);
@@ -1832,6 +1854,17 @@ function buildEditorPane() {
   codeRow.appendChild(codeBox);
   codeRow.appendChild(document.createTextNode(t('level.showCode')));
   display.appendChild(codeRow);
+  const solidRow = document.createElement('label');
+  solidRow.className = 'chk';
+  solidRow.title = t('editor.showSolidHint');
+  const solidBox = document.createElement('input');
+  solidBox.type = 'checkbox';
+  solidBox.id = 'ed-solid';
+  solidBox.checked = state.showSolid;
+  solidBox.onchange = () => setShowSolid(solidBox.checked);
+  solidRow.appendChild(solidBox);
+  solidRow.appendChild(document.createTextNode(t('editor.showSolid')));
+  display.appendChild(solidRow);
   pane.appendChild(display);
 
   const panoSec = document.createElement('div');
@@ -2197,6 +2230,38 @@ function openResizeDialog() {
 /* 物件面板                                                             */
 /* ------------------------------------------------------------------ */
 
+function pipeEditorState(item) {
+  const pos = pipeEditorPos(item);
+  return {
+    entX: pos.x,
+    entY: pos.y,
+    exitX: Number(item.exitX) || 0,
+    exitY: Number(item.exitY) || 0,
+    dirIn: Number(item.dirIn) || 0,
+    dirOut: Number(item.dirOut) || 0,
+  };
+}
+
+/** 把编辑器语义的通道字段写回文件字段（朝上入口时文件 y = 编辑器 y + 32）；越界返回 false */
+function applyPipeEditorState(item, next) {
+  const dirIn = ((Math.trunc(Number(next.dirIn)) % 4) + 4) % 4;
+  const dirOut = ((Math.trunc(Number(next.dirOut)) % 4) + 4) % 4;
+  const entX = Math.trunc(Number(next.entX));
+  const entY = Math.trunc(Number(next.entY));
+  const exitX = Math.trunc(Number(next.exitX));
+  const exitY = Math.trunc(Number(next.exitY));
+  const storedY = pipeStoredY(entY, dirIn);
+  if (![entX, storedY, exitX, exitY].every((v) => Number.isInteger(v) && isValidCoordValue(v))) return false;
+  item.x = entX;
+  item.y = storedY;
+  item.exitX = exitX;
+  item.exitY = exitY;
+  item.dirIn = dirIn;
+  item.dirOut = dirOut;
+  item.dirty = true;
+  return true;
+}
+
 function buildItemPane() {
   const pane = $('#pane-item');
   pane.innerHTML = '';
@@ -2209,20 +2274,98 @@ function buildItemPane() {
 
   const head = document.createElement('div');
   head.className = 'section';
+  const isPipe = item.cat === 4;
   const name = itemName(item.cat, item.code);
-  const heading = state.showCode
+  const heading = isPipe
+    ? t('pipe.heading', { n: sortedPassages(state.level.items).indexOf(item) })
+    : state.showCode
     ? t('item.heading', { cat: catLabel(item.cat), code: codeLabel(item.cat, item.code) })
     : catLabel(item.cat);
   const shownName = name ? itemDisplayName(item.cat, item.code) : (state.showCode ? codeLabel(item.cat, item.code) : t('item.noName'));
-  head.innerHTML = `<h3>${heading}</h3>
-    <div class="readout">${escapeHtml(shownName)}<br>
-    ${t('item.stored')} <b class="mono">${item.x}, ${item.y}</b><br>
-    ${t('item.editor')} <b class="mono">${toEditor(item.cat, item.code, item.x, item.y).join(', ')}</b></div>`;
+  if (isPipe) {
+    const cur = pipeEditorState(item);
+    head.innerHTML = `<h3>${escapeHtml(heading)}</h3>
+      <div class="readout">${escapeHtml(t('pipe.name'))}
+      <br>${escapeHtml(t('pipe.entryShort'))} <b class="mono">${cur.entX}, ${cur.entY}</b> · ${escapeHtml(t('pipe.exitShort'))} <b class="mono">${cur.exitX}, ${cur.exitY}</b>
+      <br>${escapeHtml(t('pipe.dirIn'))}: <b>${escapeHtml(t('pipe.dir' + cur.dirIn))}</b> · ${escapeHtml(t('pipe.dirOut'))}: <b>${escapeHtml(t('pipe.dir' + cur.dirOut))}</b></div>`;
+  } else {
+    head.innerHTML = `<h3>${heading}</h3>
+      <div class="readout">${escapeHtml(shownName)}<br>
+      ${t('item.stored')} <b class="mono">${item.x}, ${item.y}</b><br>
+      ${t('item.editor')} <b class="mono">${toEditor(item.cat, item.code, item.x, item.y).join(', ')}</b></div>`;
+  }
   pane.appendChild(head);
 
   const coordSec = document.createElement('div');
   coordSec.className = 'section';
   coordSec.innerHTML = `<h3>${t('item.position')}</h3>`;
+  if (isPipe) {
+    const cur = pipeEditorState(item);
+    const commitPipe = (next, labelText) => {
+      const old = snapshotItemState(item);
+      if (!applyPipeEditorState(item, next)) {
+        toast(t('toast.coordRange', { min: COORD_MIN, max: COORD_MAX }), true);
+        buildItemPane();
+        return;
+      }
+      const after = snapshotItemState(item);
+      const changed = ['x', 'y', 'exitX', 'exitY', 'dirIn', 'dirOut'].some((k) => old[k] !== after[k]);
+      if (!changed) { buildItemPane(); return; }
+      pushCommand(t('cmd.field', { label: labelText }),
+        () => { restoreItemState(item, old); afterMutation(); buildItemPane(); },
+        () => { restoreItemState(item, after); afterMutation(); buildItemPane(); });
+      afterMutation();
+      buildItemPane();
+    };
+    for (const [key, labelKey] of [['entX', 'pipe.entryX'], ['entY', 'pipe.entryY'], ['exitX', 'pipe.exitX'], ['exitY', 'pipe.exitY']]) {
+      const row = document.createElement('div');
+      row.className = 'field';
+      const label = document.createElement('label');
+      label.textContent = t(labelKey);
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.step = '1';
+      input.value = String(cur[key]);
+      input.onchange = () => {
+        if (input.value.trim() === '' || !Number.isFinite(Number(input.value))) {
+          toast(t('resize.previewInvalid'), true);
+          buildItemPane();
+          return;
+        }
+        const next = { ...pipeEditorState(item), [key]: Math.trunc(Number(input.value)) };
+        commitPipe(next, t(labelKey));
+      };
+      row.appendChild(label);
+      row.appendChild(input);
+      coordSec.appendChild(row);
+    }
+    pane.appendChild(coordSec);
+    const dirSec = document.createElement('div');
+    dirSec.className = 'section';
+    dirSec.innerHTML = `<h3>${t('item.params')}</h3>`;
+    for (const [key, labelKey] of [['dirIn', 'pipe.dirIn'], ['dirOut', 'pipe.dirOut']]) {
+      const row = document.createElement('div');
+      row.className = 'field';
+      const label = document.createElement('label');
+      label.textContent = t(labelKey);
+      const select = document.createElement('select');
+      for (const d of [0, 1, 2, 3]) {
+        const opt = document.createElement('option');
+        opt.value = String(d);
+        opt.textContent = t('pipe.dir' + d);
+        select.appendChild(opt);
+      }
+      select.value = String(Number(item[key]) || 0);
+      select.onchange = () => {
+        const next = { ...pipeEditorState(item), [key]: Number(select.value) };
+        commitPipe(next, t(labelKey));
+      };
+      row.appendChild(label);
+      row.appendChild(select);
+      dirSec.appendChild(row);
+    }
+    pane.appendChild(dirSec);
+  } else {
   for (const [label, prop] of [['X', 'x'], ['Y', 'y']]) {
     const row = document.createElement('div');
     row.className = 'field';
@@ -2250,8 +2393,9 @@ function buildItemPane() {
     coordSec.appendChild(row);
   }
   pane.appendChild(coordSec);
+  }
 
-  const fields = extraFields(item.cat, item.code);
+  const fields = isPipe ? [] : extraFields(item.cat, item.code);
   if (fields.length) {
     const values = readExtra(item.cat, item.code, item.extra);
     const sec = document.createElement('div');
@@ -2367,6 +2511,44 @@ function deleteItem(item) {
     () => { lv.removeItem(item); afterMutation(); });
   afterMutation();
   buildItemPane();
+}
+
+/** 同步删除若干物件并修改某格地形（一次撤销记录；FIX/EDIT-05 联动词条使用） */
+function removeItemsAndSetCell(itemsToRemove, cx, cy, newCell, label) {
+  const lv = state.level;
+  if (!lv) return false;
+  const oldCell = lv.cell(cx, cy);
+  const records = [];
+  for (const it of itemsToRemove) {
+    const entry = lv.tail.find((e) => e.kind === 'item' && e.item === it);
+    if (entry) records.push({ item: it, entry, idx: lv.tail.indexOf(entry), itemIndex: lv.items.indexOf(it) });
+  }
+  if (!records.length && oldCell === newCell) return false;
+  records.sort((a, b) => a.idx - b.idx);
+  for (const rec of records) {
+    lv.removeItem(rec.item);
+    if (state.selected === rec.item) state.selected = null;
+  }
+  if (oldCell !== newCell) lv.setCell(cx, cy, newCell);
+  pushCommand(label || t('cmd.delete'),
+    () => {
+      for (const rec of records) {
+        lv.tail.splice(Math.min(rec.idx, lv.tail.length), 0, rec.entry);
+        if (!lv.items.includes(rec.item)) lv.items.splice(Math.min(rec.itemIndex, lv.items.length), 0, rec.item);
+      }
+      if (oldCell !== newCell) lv.setCell(cx, cy, oldCell);
+      afterMutation();
+      buildItemPane();
+    },
+    () => {
+      for (const rec of records) lv.removeItem(rec.item);
+      if (oldCell !== newCell) lv.setCell(cx, cy, newCell);
+      afterMutation();
+      buildItemPane();
+    });
+  afterMutation();
+  buildItemPane();
+  return true;
 }
 
 function selectItem(item) {
@@ -2610,6 +2792,7 @@ function drawItems(lv, vx, vy, viewW, viewH) {
   for (const item of lv.items) {
     const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
     if (item.cat === 4) continue;
+    if (!state.showSolid && item.cat === 2 && (item.code === 18 || item.code === 22 || item.code === 31)) continue;
     if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
     if (!drawObjectIcon(item, ex, ey)) {
       drawPlaceholder(item, ex, ey, 1);
@@ -2897,6 +3080,54 @@ function completePipeWizard() {
   requestRender();
 }
 
+/** 右键删除/取消（EDIT-05）：按当前工具类别执行 GM8 的删除规则与联动 */
+function handleRightClick(cx, cy) {
+  const lv = state.level;
+  if (!lv) return;
+  if (state.pipeWizard) { cancelPipeWizard(); return; }
+  if (state.accurate) endAccurateMove();
+  const tool = state.tool;
+  if (!tool || tool.kind === 'eraser') { eraseAt(cx, cy); return; }
+  if (tool.kind === 'pipe') {
+    const pipe = pipeAtCell(lv, cx, cy);
+    if (pipe) deleteItem(pipe);
+    return;
+  }
+  if (tool.kind === 'block') {
+    const list = itemsInCell(cx, cy);
+    const linked = list.filter((it) => it.cat === 2 && (it.code === 18 || it.code === 22));
+    if (lv.cell(cx, cy) === 0 && !linked.length) return;
+    removeItemsAndSetCell(linked, cx, cy, 0);
+    return;
+  }
+  if (tool.kind === 'object') {
+    const list = itemsInCell(cx, cy);
+    const cat = tool.cat;
+    const sel = tool.code;
+    // 鱼/流体控制(type=2)/镜头控制：右键尾端手柄删除整块（GM8 的端点删除；命中可见手柄格）
+    if ((cat === 0 && (sel === 40 || sel === 41)) || (cat === 2 && (sel === 32 || sel === 34))) {
+      const tail = lv.items.find((it) => {
+        if (it.cat !== cat || it.code !== sel) return false;
+        const h = regionHandleRect(it);
+        return !!h && Math.floor(h.x / CELL) === cx && Math.floor(h.y / CELL) === cy;
+      });
+      if (tail) { deleteItem(tail); return; }
+    }
+    let target = null;
+    if (cat === 0) {
+      const enemy = [...list].reverse().find((it) => it.cat === 0);
+      if (enemy && !((enemy.code === 40 || enemy.code === 41) && enemy.code !== sel)) target = enemy;
+    } else if (cat === 1) {
+      target = [...list].reverse().find((it) => it.cat === 1 && canDeleteScenery(sel, it.code)) || null;
+    } else if (cat === 2) {
+      target = [...list].reverse().find((it) => it.cat === 2 && canDeleteMark(sel, it.code)) || null;
+    } else if (cat === 3) {
+      target = [...list].reverse().find((it) => it.cat === 3) || null;
+    }
+    if (target) deleteItem(target);
+  }
+}
+
 /** 镜头控制元件（标记 34）的终点坐标：extra = endX(4) + endY(4)，与起点同为存档坐标 */
 function cameraRegion(item) {
   if (item.cat !== 2 || item.code !== 34) return null;
@@ -3077,7 +3308,7 @@ function itemsInCell(cx, cy) {
   return out;
 }
 
-function placeObject(cat, code, cx, cy) {
+function placeObject(cat, code, cx, cy, opts = {}) {
   const lv = state.level;
   if (!isValidPlaceableObject(cat, code)) {
     toast(t('toast.placeInvalid'), true);
@@ -3086,7 +3317,11 @@ function placeObject(cat, code, cx, cy) {
   const editorX = cx * CELL;
   const editorY = cy * CELL;
   const [sx, sy] = toStored(cat, code, editorX, editorY);
-  if (itemsInCell(cx, cy).some((it) => it.cat === cat && it.code === code)) return null;
+  const conflict = placementConflict(lv.items, cat, code, cx, cy);
+  if (conflict) {
+    if (!opts.quiet) toast(t(conflict), true);
+    return null;
+  }
   const item = lv.addItem({ cat, code, x: sx, y: sy, extra: '', raw: '', dirty: true });
   pushCommand(t('cmd.place'),
     () => { lv.removeItem(item); if (state.selected === item) state.selected = null; afterMutation(); },
@@ -3144,6 +3379,7 @@ function pickAt(cx, cy) {
       return;
     }
     state.tool = { kind: 'object', cat: it.cat, code: it.code };
+    if (it.cat === 2 && (it.code === 18 || it.code === 22 || it.code === 31) && !state.showSolid) setShowSolid(true);
     renderPalette();
       updateStatus(t('toast.pickedObj', { label: itemDisplayName(it.cat, it.code) }));
     closeDrawersOnMobile();
@@ -3242,6 +3478,7 @@ function snapshotItemState(it) {
   return {
     x: it.x, y: it.y, extra: it.extra,
     exitX: it.exitX, exitY: it.exitY,
+    dirIn: it.dirIn, dirOut: it.dirOut,
   };
 }
 
@@ -3251,6 +3488,8 @@ function restoreItemState(it, s) {
   it.extra = s.extra;
   if (s.exitX !== undefined) it.exitX = s.exitX;
   if (s.exitY !== undefined) it.exitY = s.exitY;
+  if (s.dirIn !== undefined) it.dirIn = s.dirIn;
+  if (s.dirOut !== undefined) it.dirOut = s.dirOut;
   it.dirty = true;
 }
 
@@ -3539,15 +3778,7 @@ canvas.addEventListener('pointerdown', (e) => {
       placeObject(state.tool.cat, state.tool.code, cx, cy);
     }
   } else if (e.button === 2) {
-    if (state.tool.kind === 'pipe') {
-      if (state.pipeWizard) cancelPipeWizard();
-      else {
-        const pipe = pipeAtCell(state.level, cx, cy);
-        if (pipe) deleteItem(pipe);
-      }
-    } else {
-      eraseAt(cx, cy);
-    }
+    handleRightClick(cx, cy);
   }
 });
 
@@ -3604,7 +3835,7 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (state.stroke && state.tool.kind === 'block') {
     paintCell(cx, cy, state.tool.id);
   } else if (state.tool.kind === 'object' && (e.buttons & 1) && !e.altKey) {
-    placeObject(state.tool.cat, state.tool.code, cx, cy);
+    placeObject(state.tool.cat, state.tool.code, cx, cy, { quiet: true });
   }
 });
 
@@ -3686,6 +3917,7 @@ $('#btn-redo').onclick = redo;
 $('#btn-fit').onclick = fitView;
 $('#chk-grid').onchange = (e) => { state.showGrid = e.target.checked; requestRender(); };
 $('#chk-icons').onchange = (e) => { state.showIcons = e.target.checked; requestRender(); };
+$('#chk-solid').onchange = (e) => setShowSolid(e.target.checked);
 $('#btn-eraser').onclick = toggleEraser;
 $('#m-eraser').onclick = toggleEraser;
 $('#btn-palette').onclick = () => toggleSidebar('left');
