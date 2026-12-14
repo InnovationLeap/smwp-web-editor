@@ -6,3 +6,4 @@ capture*.png
 pano*.png
 *.log
 test/fixtures/_preview.smwl
+.gap-analysis/

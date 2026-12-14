@@ -41,19 +41,19 @@
   ```bash
   node --test test/roundtrip.test.mjs
   node tools/smwl.mjs roundtrip .
-  node tools/smwl.mjs check test/fixtures/*.smwl
+  node tools/smwl.mjs check test/fixtures   # PowerShell 不展开通配符，传目录
   ```
-- **字节级保守**：未修改的头部、地形行、物件行、尾部设置行应原样回写；只有 dirty 项重新编码。改动格式/序列化逻辑必须跑 roundtrip 测试；不要新增会扩大「非规范文本被规范化」范围的改动（已知边界见 `MAINTENANCE.md` FIX-11）。
+- **字节级保守**：在规范样本下，未修改的头部、地形行、物件行、尾部设置行应原样回写；只有 dirty 项重新编码（非规范文本、BOM、混合换行等边界见 `MAINTENANCE.md` FIX-11 与 README）。改动格式/序列化逻辑必须跑 roundtrip 测试；不要新增会扩大「非规范文本被规范化」范围的改动。
 - 格式与坐标补正以 GM82 源码为准（`Load_Script_*` / `Save_Script_*` / `o_ed*.gml`）；`js/items.js` 的 `OFFSETS` 与 `extraFields` 的 start/len 必须能从源码逐位对上。
 - 素材/清单：改动 `assets/` 或 `source/` 后运行 `python tools/build_manifest.py` 重新生成 `js/manifest.js`；并同步 `index.html` 里 css / manifest / app 三处 `?v=` 缓存串（可递增日期字母），否则浏览器会沿用旧清单。
 - 文案：界面文案一律走 `t('key')`，HTML 用 `data-i18n`；新增文案中文、英文都要补（`js/i18n.js`）。关卡体检消息也按语言格式化。
 - 用户可见能力变化要同步更新 `README.md` 的「功能 / 已知限制 / 格式实现对照」。
 - 编辑器交互难以无头验证时：至少做静态检查 + 现有测试，并在交付说明里写清未验证项；能补自动化测试就补。
-- 不要提交调试/临时产物；分析草稿、`.gap-analysis/` 等不入库。
+- 不要提交调试/临时产物；分析草稿（如 `.gap-analysis/`，已在 `.gitignore`）不入库。
 
 ## 当前状态与已知限制
 
 - 功能清单与已知限制见 `README.md`。
 - 对 GM8 编辑器的剩余差距见 `MAINTENANCE.md`（**唯一待办清单**；统计数字以该文件第 0 节为准）。
-- 盘点快照：2026-12-14 20:54 +08:00，HEAD `2ee632a` + 未提交 WIP。磁盘上若出现新的未提交实现，以 `MAINTENANCE.md` 的实际内容为准并同步删除已完成项。
+- 盘点快照：2026-12-14 20:50–21:00 +08:00（HEAD `948e6c1` 之前/之后的工作区）；`MAINTENANCE.md` 第 1 节记录基线 hash 与并发改动说明。磁盘上若出现新的未提交实现，以 `MAINTENANCE.md` 的实际内容为准并同步删除已完成项。
 - 并行协作时：一个写入者负责一个文件/范围；修改 `MAINTENANCE.md` 前先同步，避免并发删除冲突。
