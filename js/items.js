@@ -178,10 +178,21 @@ export function extraFields(cat, code) {
       ];
     }
     if (code === 40 || code === 41) {
+      const styles = code === 40
+        ? [
+            { value: 0, labelKey: 'xf.styleFishRed1' },
+            { value: 1, labelKey: 'xf.styleFishRed2' },
+            { value: 2, labelKey: 'xf.styleFishGreen' },
+          ]
+        : [
+            { value: 0, labelKey: 'xf.styleFishRed1' },
+            { value: 1, labelKey: 'xf.styleFishRed2' },
+            { value: 2, labelKey: 'xf.styleFishBlue' },
+          ];
       return [
         { key: 'tailX', label: '区域尾部横坐标', start: 0, len: 4, type: 'coord' },
         { key: 'tailY', label: '区域尾部纵坐标', start: 4, len: 4, type: 'coord' },
-        { key: code === 40 ? 'swimType' : 'flyType', label: code === 40 ? '游鱼类型' : '飞鱼类型', start: 8, len: 1, type: 'num' },
+        { key: code === 40 ? 'swimType' : 'flyType', label: code === 40 ? '游鱼类型' : '飞鱼类型', start: 8, len: 1, type: 'num', options: styles },
       ];
     }
     if (code === 49) {
@@ -215,7 +226,14 @@ export function extraFields(cat, code) {
       return [
         { key: 'target', label: '目标高度', start: 0, len: 4, type: 'coord' },
         { key: 'velocity', label: '流体速度', start: 4, len: 1, type: 'num' },
-        { key: 'type', label: '类型（0：可复用；1：一次性；2：区域型）', start: 5, len: 1, type: 'num' },
+        {
+          key: 'type', label: '类型（0：可复用；1：一次性；2：区域型）', start: 5, len: 1, type: 'num',
+          options: [
+            { value: 0, labelKey: 'xf.fluidType0' },
+            { value: 1, labelKey: 'xf.fluidType1' },
+            { value: 2, labelKey: 'xf.fluidType2' },
+          ],
+        },
         { key: 'areaEndX', label: '区域型右下角横坐标', start: 6, len: 4, type: 'coord' },
         { key: 'areaEndY', label: '区域型右下角纵坐标', start: 10, len: 4, type: 'coord' },
       ];

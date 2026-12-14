@@ -12,6 +12,7 @@ import {
 import { readExtra, writeExtra, toEditor, toStored, paletteCodes, isValidPlaceableObject } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
+import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
 
 const HERE = import.meta.dirname;
 const FIXTURES = path.join(HERE, 'fixtures');
@@ -551,4 +552,50 @@ test('EDIT-05 右键删除类别判定（景物/模仿者、实心↔封顶、A/
   assert.equal(canDeleteMark(25, 21), true);
   assert.equal(canDeleteMark(25, 17), false);
   assert.equal(canDeleteMark(19, 20), false);
+});
+
+test('PAL-04/05 清单包含 33 个背景与 8 个 BGM 系列页', () => {
+  const src = fs.readFileSync(path.join(HERE, '..', 'js', 'manifest.js'), 'utf8');
+  const sandbox = { window: {} };
+  vm.runInNewContext(src, sandbox);
+  const m = sandbox.window.SMWP_MANIFEST;
+  assert.equal(m.bgPalettePages.length, 3);
+  const ids = m.bgPalettePages.flat().filter((x) => x > 0);
+  assert.equal(ids.length, 33);
+  assert.deepEqual([...ids].sort((a, b) => a - b), Array.from({ length: 33 }, (_, i) => i + 1));
+  for (const id of ids) assert.ok(m.bgTable[String(id)] && m.bgTable[String(id)].length > 0, '缺少背景图层 ' + id);
+  for (const id of ids) {
+    assert.ok(m.bgNames[String(id)] && m.bgNames[String(id)].zh && m.bgNames[String(id)].en, '缺少背景名称 ' + id);
+  }
+  assert.equal(m.bgmTabs.length, 8);
+  assert.equal(m.bgmTabs[0].page, 0);
+  assert.equal(m.bgmTabs[7].page, 7);
+  let total = 0;
+  for (let p = 0; p < 7; p++) {
+    const entries = m.bgmPages[String(p)];
+    assert.ok(Array.isArray(entries) && entries.length > 0, '缺少 BGM 页 ' + p);
+    for (const e of entries) {
+      assert.ok(Number.isInteger(e.id) && e.id > 0, 'BGM id');
+      assert.ok(e.title && e.title.length > 0, 'BGM title');
+      total++;
+    }
+  }
+  assert.equal(total, 29 + 37 + 44 + 20 + 24 + 13 + 21);
+  assert.ok(m.bgmPages['0'].some((e) => e.id === 1 && e.title === 'SMW Overworld'));
+  assert.ok(m.bgmPages['6'].some((e) => e.id === 221));
+  assert.equal(m.bgmNoMusic, 600);
+  assert.equal(m.bgmCustomStart, 627);
+});
+
+test('PAL-05 自定义音乐包按 ListConfig.ini 顺序排序并保留未列出的音频', () => {
+  assert.equal(isAudioFileName('a.MP3'), true);
+  assert.equal(isAudioFileName('ListConfig.ini'), false);
+  assert.deepEqual(parseListConfig('\ufeffb.wav\r\na.ogg\r\n\r\n'), ['b.wav', 'a.ogg']);
+  const files = [
+    { name: 'c.wav' }, { name: 'a.ogg' }, { name: 'ListConfig.ini', text: 'b.wav\r\na.OGG\r\nmissing.mp3\r\n' }, { name: 'b.wav' }, { name: 'notes.txt' },
+  ];
+  const ordered = orderCustomMusicFiles(files);
+  assert.deepEqual(ordered.map((f) => f.name), ['b.wav', 'a.ogg', 'c.wav']);
+  const noCfg = orderCustomMusicFiles([{ name: 'z.mp3' }, { name: 'a.mp3' }, { name: 'x.txt' }]);
+  assert.deepEqual(noCfg.map((f) => f.name), ['a.mp3', 'z.mp3']);
 });

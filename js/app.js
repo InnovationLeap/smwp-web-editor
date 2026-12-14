@@ -17,6 +17,7 @@ import {
 import { t, setLang, getLang, initLang, applyStatic } from './i18n.js';
 import { addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory } from './history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from './rules.js';
+import { saveCustomMusicPack, loadCustomMusicPack, clearCustomMusicPack, orderCustomMusicFiles, isAudioFileName } from './music.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const MANIFEST = window.SMWP_MANIFEST || { banks: {}, blockCells: {}, blockPages: [], names: {} };
@@ -82,6 +83,15 @@ const state = {
   mouseWorld: null,
   accurate: null,
   pipeWizard: null,
+  regionDrag: null,
+  fluidPlace: { type: 0, target: 0, velocity: 1 },
+  bgmAudio: null,
+  bgmUrl: '',
+  bgmPreviewId: null,
+  bgmPreviewName: '',
+  bgmStatusEl: null,
+  bgmIdleText: '',
+  customMusic: { pack: '', tracks: [] },
   needsRender: true,
 };
 
@@ -561,6 +571,7 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     state.suppressClick = false;
     state.pipeWizard = null;
     state.accurate = null;
+    state.regionDrag = null;
     $('#hint').classList.add('hidden');
     fitView();
     buildLevelPane();
@@ -605,6 +616,7 @@ function newLevel() {
     state.suppressClick = false;
     state.pipeWizard = null;
     state.accurate = null;
+    state.regionDrag = null;
     $('#hint').classList.add('hidden');
     fitView();
     buildLevelPane();
@@ -1565,6 +1577,7 @@ function renderPalette() {
       renderPalette();
       updateStatus(t('toast.pickObj', { label: itemDisplayName(cat, code) }));
       closeDrawersOnMobile();
+      if (cat === 2 && code === 32) openFluidPlaceDialog();
     };
     palette.appendChild(cell);
   }
@@ -1687,6 +1700,19 @@ function buildLevelPane() {
   resizeBtn.title = t('resize.openHint');
   resizeBtn.onclick = openResizeDialog;
   resizeRow.appendChild(resizeBtn);
+  const bgPickBtn = document.createElement('button');
+  bgPickBtn.id = 'btn-pick-bg';
+  bgPickBtn.textContent = t('bgPicker.open');
+  bgPickBtn.title = t('bgPicker.openHint');
+  bgPickBtn.onclick = openBackgroundPicker;
+  resizeRow.appendChild(bgPickBtn);
+  const bgmPickBtn = document.createElement('button');
+  bgmPickBtn.id = 'btn-pick-bgm';
+  bgmPickBtn.textContent = t('bgm.open');
+  bgmPickBtn.title = t('bgm.openHint');
+  bgmPickBtn.onclick = () => { openBgmPicker(); };
+  resizeRow.appendChild(bgmPickBtn);
+  resizeRow.classList.add('wrap');
   head.appendChild(resizeRow);
   pane.appendChild(head);
 
@@ -2227,6 +2253,767 @@ function openResizeDialog() {
 }
 
 /* ------------------------------------------------------------------ */
+/* 区域拖框向导 / 流体放置设置                                            */
+/* ------------------------------------------------------------------ */
+
+function openFluidPlaceDialog() {
+  const cur = state.fluidPlace;
+  const body = document.createElement('div');
+  const hint = document.createElement('p');
+  hint.className = 'readout';
+  hint.textContent = t('fluidSetup.hint');
+  body.appendChild(hint);
+  const makeRow = (labelKey, control) => {
+    const row = document.createElement('div');
+    row.className = 'field';
+    const label = document.createElement('label');
+    label.textContent = t(labelKey);
+    row.appendChild(label);
+    row.appendChild(control);
+    body.appendChild(row);
+    return row;
+  };
+  const typeSelect = document.createElement('select');
+  for (const d of [0, 1, 2]) {
+    const opt = document.createElement('option');
+    opt.value = String(d);
+    opt.textContent = t('xf.fluidType' + d);
+    typeSelect.appendChild(opt);
+  }
+  typeSelect.value = String(cur.type);
+  makeRow('fluidSetup.type', typeSelect);
+  const targetInput = document.createElement('input');
+  targetInput.type = 'number';
+  targetInput.min = '-64';
+  targetInput.max = '61999';
+  targetInput.step = '1';
+  targetInput.value = String(cur.target);
+  makeRow('xf.target', targetInput);
+  const velocityInput = document.createElement('input');
+  velocityInput.type = 'number';
+  velocityInput.min = '0';
+  velocityInput.max = '9';
+  velocityInput.step = '1';
+  velocityInput.value = String(cur.velocity);
+  makeRow('xf.velocity', velocityInput);
+  const hint2 = document.createElement('div');
+  hint2.className = 'readout';
+  hint2.textContent = t('fluidSetup.typeHint');
+  body.appendChild(hint2);
+  const warning = document.createElement('div');
+  warning.className = 'warn-text';
+  warning.hidden = true;
+  body.appendChild(warning);
+  const showWarn = (msg) => { warning.textContent = msg; warning.hidden = !msg; };
+  const actions = [
+    { label: t('ui.cancel') },
+    {
+      label: t('fluidSetup.apply'),
+      kind: 'primary',
+      onClick: () => {
+        const type = Number(typeSelect.value);
+        const target = Number(targetInput.value);
+        const velocity = Number(velocityInput.value);
+        if (![0, 1, 2].includes(type)) { showWarn(t('toast.fluidTypeRange')); return false; }
+        if (!Number.isInteger(target) || target < -64 || target > 61999) { showWarn(t('toast.fluidTargetRange')); return false; }
+        if (!Number.isInteger(velocity) || velocity < 0 || velocity > 9) { showWarn(t('toast.fluidVelocityRange')); return false; }
+        state.fluidPlace = { type, target, velocity };
+        toast(t('fluidSetup.saved', { type: t('xf.fluidType' + type) }));
+        return true;
+      },
+    },
+  ];
+  openModal({ title: t('fluidSetup.title'), body, actions });
+}
+
+function placeFluidPoint(cx, cy) {
+  const fp = state.fluidPlace;
+  const extra = writeExtra(2, 32, { target: fp.target, velocity: fp.velocity, type: fp.type, areaEndX: 0, areaEndY: 0 }, '');
+  const item = placeObject(2, 32, cx, cy, { extra });
+  return item;
+}
+
+function startRegionDrag(kind, code, cx, cy) {
+  const lv = state.level;
+  if (!lv) return;
+  cancelPendingClick();
+  const maxCx = Math.max(0, lv.cellsX - 1);
+  const maxCy = Math.max(0, lv.cellsY - 1);
+  const sx = Math.min(maxCx, Math.max(0, cx));
+  const sy = Math.min(maxCy, Math.max(0, cy));
+  state.regionDrag = { kind, code, startCx: sx, startCy: sy, curCx: sx, curCy: sy };
+  requestRender();
+}
+
+function cancelRegionDrag() {
+  if (!state.regionDrag) return;
+  state.regionDrag = null;
+  requestRender();
+}
+
+function finishRegionDrag() {
+  const d = state.regionDrag;
+  if (!d) return false;
+  state.regionDrag = null;
+  const lv = state.level;
+  if (!lv) { requestRender(); return true; }
+  const maxCx = Math.max(0, lv.cellsX - 1);
+  const maxCy = Math.max(0, lv.cellsY - 1);
+  const cx = Math.min(maxCx, Math.max(0, d.curCx));
+  const cy = Math.min(maxCy, Math.max(0, d.curCy));
+  const moved = cx !== d.startCx || cy !== d.startCy;
+  const startX = d.startCx * CELL;
+  const startY = d.startCy * CELL;
+  if (d.kind === 'camera') {
+    const startItems = itemsInCell(d.startCx, d.startCy);
+    if (!moved && startItems.length) { selectItem(startItems[startItems.length - 1]); requestRender(); return true; }
+    const endX = (cx + 1) * CELL;
+    const endY = (cy + 1) * CELL;
+    if (cx < d.startCx || cy < d.startCy || endX - startX < 640 || endY - startY < 480) {
+      toast(t('toast.cameraTooSmall'), true);
+      requestRender();
+      return true;
+    }
+    const extra = writeExtra(2, 34, { camEndX: endX, camEndY: endY }, '');
+    placeObject(2, 34, d.startCx, d.startCy, { extra });
+    requestRender();
+    return true;
+  }
+  if (d.kind === 'fish') {
+    const code = d.code;
+    const startItems = itemsInCell(d.startCx, d.startCy);
+    if (!moved && startItems.some((it) => it.cat === 0)) {
+      const found = [...startItems].reverse().find((it) => it.cat === 0);
+      if (found) { selectItem(found); requestRender(); return true; }
+    }
+    const tailX = cx * CELL;
+    const tailY = Math.max(startY, cy * CELL);
+    const styleKey = code === 40 ? 'swimType' : 'flyType';
+    const values = { tailX, tailY };
+    values[styleKey] = 0;
+    const extra = writeExtra(0, code, values, '');
+    placeObject(0, code, d.startCx, d.startCy, { extra });
+    requestRender();
+    return true;
+  }
+  if (d.kind === 'fluid') {
+    const endCx = Math.max(d.startCx, cx);
+    const endCy = Math.max(d.startCy, cy);
+    const endX = (endCx + 1) * CELL;
+    const endY = (endCy + 1) * CELL;
+    const fp = state.fluidPlace;
+    const extra = writeExtra(2, 32, { target: fp.target, velocity: fp.velocity, type: 2, areaEndX: endX, areaEndY: endY }, '');
+    placeObject(2, 32, d.startCx, d.startCy, { extra });
+    requestRender();
+    return true;
+  }
+  requestRender();
+  return true;
+}
+
+function drawRegionDragPreview(lv) {
+  const d = state.regionDrag;
+  if (!d) return;
+  const sx = d.startCx * CELL;
+  const sy = d.startCy * CELL;
+  const maxCx = Math.max(0, lv.cellsX - 1);
+  const maxCy = Math.max(0, lv.cellsY - 1);
+  const cx = Math.min(maxCx, Math.max(0, d.curCx));
+  const cy = Math.min(maxCy, Math.max(0, d.curCy));
+  if (d.kind === 'camera') {
+    const endX = (cx + 1) * CELL;
+    const endY = (cy + 1) * CELL;
+    ctx.save();
+    ctx.globalAlpha = 0.8;
+    if (endX > sx && endY > sy) drawCameraRegion(sx, sy, Math.max(sx + CELL, endX), Math.max(sy + CELL, endY));
+    ctx.restore();
+    ctx.save();
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillStyle = '#ffd24a';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3 / state.view.scale;
+    ctx.textAlign = 'left';
+    const label = Math.max(0, endX - sx) + '×' + Math.max(0, endY - sy);
+    ctx.strokeText(label, sx, sy - 6);
+    ctx.fillText(label, sx, sy - 6);
+    ctx.restore();
+    return;
+  }
+  if (d.kind === 'fish') {
+    const tailX = cx * CELL;
+    const tailY = Math.max(sy, cy * CELL);
+    const beginBank = d.code === 40 ? 's_swimfishbegin' : 's_flyfishbegin';
+    const endBank = d.code === 40 ? 's_swimfishend' : 's_flyfishend';
+    drawPanoSprite(beginBank, 0, sx, sy, { alpha: 0.85 });
+    drawPanoSprite(endBank, 0, tailX, tailY, { alpha: 0.85 });
+    ctx.save();
+    ctx.lineWidth = 1.5 / state.view.scale;
+    ctx.strokeStyle = 'rgb(173,16,0)';
+    const rx1 = Math.min(sx, tailX);
+    const rx2 = Math.max(sx, tailX) + CELL;
+    ctx.strokeRect(rx1 + 0.5, sy + 0.5, rx2 - rx1 - 1, tailY + CELL - sy - 1);
+    ctx.restore();
+    return;
+  }
+  if (d.kind === 'fluid') {
+    const endCx = Math.max(d.startCx, cx);
+    const endCy = Math.max(d.startCy, cy);
+    const endX = (endCx + 1) * CELL;
+    const endY = (endCy + 1) * CELL;
+    drawPanoSprite('s_waterbegin', 0, sx, sy, { alpha: 0.85 });
+    drawPanoSprite('s_waterend', 0, endX - CELL, endY - CELL, { alpha: 0.85 });
+    ctx.save();
+    ctx.lineWidth = 1.5 / state.view.scale;
+    ctx.strokeStyle = 'rgb(64,64,255)';
+    ctx.strokeRect(sx + 0.5, sy + 0.5, endX - sx - 1, endY - sy - 1);
+    ctx.restore();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 背景 / BGM 选择页                                                     */
+/* ------------------------------------------------------------------ */
+
+function commitHeaderValue(key, value) {
+  const lv = state.level;
+  if (!lv) return false;
+  const old = lv.header[key];
+  if (value === old) return false;
+  if (!lv.setHeader(key, value)) {
+    toast(t('toast.invalidNumber'), true);
+    return false;
+  }
+  pushCommand(t('cmd.header', { label: fieldLabel(key) }),
+    () => { lv.setHeader(key, old); afterMutation(); syncLevelPane(); },
+    () => { lv.setHeader(key, value); afterMutation(); syncLevelPane(); });
+  afterMutation();
+  syncLevelPane();
+  return true;
+}
+
+/* ---------- PAL-04 背景选择页 ---------- */
+
+function bgDisplayName(id) {
+  const n = MANIFEST.bgNames && MANIFEST.bgNames[String(id)];
+  if (!n) return '#' + id;
+  return getLang() === 'zh' ? n.zh : n.en;
+}
+
+async function drawBackgroundThumb(canvas, id) {
+  const rows = (MANIFEST.bgTable || {})[String(id)] || [];
+  const sizes = MANIFEST.bgs || {};
+  const preview = MANIFEST.bgPreview || {};
+  const c2 = canvas.getContext('2d');
+  if (!c2) return;
+  const W = 138;
+  const H = 103;
+  const DPR = 2;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  c2.setTransform(DPR, 0, 0, DPR, 0, 0);
+  c2.imageSmoothingEnabled = false;
+  c2.fillStyle = '#000';
+  c2.fillRect(0, 0, W, H);
+  const vw = 640;
+  const vh = 480;
+  const s = Math.min(W / vw, H / vh);
+  const ox = (W - vw * s) / 2;
+  const oy = (H - vh * s) / 2;
+  c2.save();
+  c2.translate(ox, oy);
+  c2.scale(s, s);
+  c2.beginPath();
+  c2.rect(0, 0, vw, vh);
+  c2.clip();
+  const camX = 0;
+  const camY = Number((preview.camy || {})[String(id)] || 0);
+  const parallax3 = camX / 10;
+  const sorted = [...rows].sort((a, b) => a.lay - b.lay);
+  for (const r of sorted) {
+    const size = sizes[r.spr];
+    if (!size) continue;
+    const img = getBackgroundImage(r.spr);
+    await waitForImage(img);
+    if (!img || !img.ok) continue;
+    let xs = 1;
+    let ys = 1;
+    if (r.scale === 1) ys = vh / 480;
+    else if (r.scale === 2) ys = vh;
+    else if (r.scale === 3) { xs = vw; ys = vh; }
+    else if (r.scale === 4) ys = (vh + 480) / 960;
+    let y = r.yMode === 1 ? vh - r.yValue : r.yMode === 2 ? camY + r.yValue : r.yValue;
+    if (r.spr === 'background_LM') y = vh - 320 * ys;
+    const x = r.xMode === 0 ? r.k : camX - parallax3 * r.k;
+    const tw = size.w * xs;
+    const th = size.h * ys;
+    if (!(tw > 0) || !(th > 0)) continue;
+    c2.globalAlpha = r.alpha === -1 ? 1 : Math.max(0, Math.min(1, r.alpha));
+    const startX = ((x % tw) + tw) % tw - tw;
+    const right = vw + tw;
+    if (r.vt) {
+      const startY = ((y % th) + th) % th - th;
+      const bottom = vh + th;
+      let guard = 0;
+      for (let ty = startY; ty < bottom && guard < 200; ty += th) {
+        guard++;
+        if (ty + th < 0) continue;
+        for (let tx = startX; tx < right && guard < 400; tx += tw) {
+          guard++;
+          if (tx + tw < 0) continue;
+          c2.drawImage(img, tx, ty, tw, th);
+        }
+      }
+    } else if (y + th >= 0 && y <= vh) {
+      for (let tx = startX; tx < right; tx += tw) {
+        if (tx + tw < 0) continue;
+        c2.drawImage(img, tx, y, tw, th);
+      }
+    }
+  }
+  c2.restore();
+  c2.globalAlpha = 1;
+}
+
+function openBackgroundPicker() {
+  const lv = state.level;
+  if (!lv) { toast(t('toast.noLevel'), true); return; }
+  const pages = Array.isArray(MANIFEST.bgPalettePages) ? MANIFEST.bgPalettePages : [];
+  if (!pages.length) { toast(t('bgPicker.empty'), true); return; }
+  const current = Number(lv.header.background) || 0;
+  let page = pages.findIndex((p) => p.includes(current));
+  if (page < 0) page = 0;
+  const body = document.createElement('div');
+  body.className = 'bg-picker';
+  const top = document.createElement('div');
+  top.className = 'bg-picker-top';
+  const prev = document.createElement('button');
+  prev.textContent = t('bgPicker.prev');
+  const pageLabel = document.createElement('span');
+  pageLabel.className = 'readout';
+  const next = document.createElement('button');
+  next.textContent = t('bgPicker.next');
+  top.appendChild(prev);
+  top.appendChild(pageLabel);
+  top.appendChild(next);
+  const hint = document.createElement('div');
+  hint.className = 'readout';
+  hint.textContent = t('bgPicker.hint');
+  const grid = document.createElement('div');
+  grid.className = 'bg-grid';
+  body.appendChild(hint);
+  body.appendChild(top);
+  body.appendChild(grid);
+  let modal = null;
+  const parallaxIds = (MANIFEST.bgPreview && MANIFEST.bgPreview.parallax) || [];
+  const render = () => {
+    pageLabel.textContent = t('bgPicker.page', { page: page + 1, total: pages.length });
+    prev.disabled = page <= 0;
+    next.disabled = page >= pages.length - 1;
+    grid.innerHTML = '';
+    const ids = pages[page] || [];
+    for (const id of ids) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'bg-card' + (id === current ? ' active' : '');
+      if (id > 0) {
+        const canvas = document.createElement('canvas');
+        canvas.className = 'bg-thumb';
+        card.appendChild(canvas);
+        if (parallaxIds.includes(id)) {
+          const badge = document.createElement('span');
+          badge.className = 'bg-badge';
+          badge.textContent = t('bgPicker.parallax');
+          card.appendChild(badge);
+        }
+        const label = document.createElement('span');
+        label.className = 'bg-card-label';
+        label.textContent = bgDisplayName(id) + ' (#' + id + ')';
+        card.appendChild(label);
+        card.title = bgDisplayName(id) + ' #' + id;
+        drawBackgroundThumb(canvas, id).catch(() => {});
+        card.onclick = () => {
+          modal.close();
+          commitHeaderValue('background', id);
+        };
+      } else {
+        card.disabled = true;
+        const soon = document.createElement('span');
+        soon.className = 'bg-soon';
+        soon.textContent = t('bgPicker.coming');
+        card.appendChild(soon);
+      }
+      grid.appendChild(card);
+    }
+  };
+  prev.onclick = () => { if (page > 0) { page--; render(); } };
+  next.onclick = () => { if (page < pages.length - 1) { page++; render(); } };
+  modal = openModal({ title: t('bgPicker.title'), body, actions: [{ label: t('ui.cancel') }], wide: true });
+  render();
+}
+
+/* ---------- PAL-05 BGM 选择 / 试听 / 自定义音乐包 ---------- */
+
+function guessAudioMime(name) {
+  const ext = String(name || '').toLowerCase().split('.').pop();
+  return { mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac' }[ext] || '';
+}
+
+async function refreshCustomMusic() {
+  try {
+    const rec = await loadCustomMusicPack();
+    if (rec && Array.isArray(rec.tracks)) state.customMusic = { pack: rec.pack || 'Custom', tracks: rec.tracks };
+    else state.customMusic = { pack: '', tracks: [] };
+  } catch (err) {
+    state.customMusic = { pack: '', tracks: [] };
+  }
+}
+
+function refreshBgmStatusText() {
+  const el = state.bgmStatusEl;
+  if (!el) return;
+  if (state.bgmAudio) {
+    el.textContent = t(state.bgmAudio.paused ? 'bgm.statusPaused' : 'bgm.statusPlaying', { name: state.bgmPreviewName });
+  } else {
+    el.textContent = state.bgmIdleText || '';
+  }
+}
+
+function stopBgmPreview() {
+  if (state.bgmAudio) {
+    try { state.bgmAudio.pause(); } catch { /* ignore */ }
+    state.bgmAudio = null;
+  }
+  if (state.bgmUrl) {
+    try { URL.revokeObjectURL(state.bgmUrl); } catch { /* ignore */ }
+    state.bgmUrl = '';
+  }
+  state.bgmPreviewId = null;
+  state.bgmPreviewName = '';
+  refreshBgmStatusText();
+}
+
+function playCustomBgm(track) {
+  stopBgmPreview();
+  if (!track || !track.data) return;
+  try {
+    const blob = new Blob([track.data], { type: track.type || guessAudioMime(track.name) || 'audio/mpeg' });
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    state.bgmAudio = audio;
+    state.bgmUrl = url;
+    state.bgmPreviewId = track.id;
+    state.bgmPreviewName = track.name;
+    state.bgmIdleText = '';
+    audio.onended = () => {
+      if (state.bgmAudio === audio) {
+        state.bgmAudio = null;
+        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+        state.bgmUrl = '';
+        state.bgmPreviewId = null;
+        refreshBgmStatusText();
+      }
+    };
+    audio.onerror = () => {
+      if (state.bgmAudio === audio) {
+        state.bgmIdleText = t('bgm.playFailed', { name: track.name });
+        refreshBgmStatusText();
+      }
+    };
+    const p = audio.play();
+    if (p && p.catch) {
+      p.catch(() => {
+        if (state.bgmAudio === audio) {
+          state.bgmIdleText = t('bgm.playFailed', { name: track.name });
+          refreshBgmStatusText();
+        }
+      });
+    }
+    refreshBgmStatusText();
+  } catch (err) {
+    state.bgmIdleText = t('bgm.playFailed', { name: track.name });
+    refreshBgmStatusText();
+  }
+}
+
+function toggleBgmPreviewPause() {
+  if (!state.bgmAudio) return;
+  if (state.bgmAudio.paused) {
+    const p = state.bgmAudio.play();
+    if (p && p.catch) p.catch(() => {});
+  } else {
+    state.bgmAudio.pause();
+  }
+  refreshBgmStatusText();
+}
+
+async function openBgmPicker() {
+  const lv = state.level;
+  if (!lv) { toast(t('toast.noLevel'), true); return; }
+  await refreshCustomMusic();
+  stopBgmPreview();
+  const tabs = Array.isArray(MANIFEST.bgmTabs) ? MANIFEST.bgmTabs : [];
+  const pages = MANIFEST.bgmPages || {};
+  const cur = Number(lv.header.bgm) || 0;
+  const customStart = Number(MANIFEST.bgmCustomStart) || 627;
+  const noMusicId = Number(MANIFEST.bgmNoMusic) || 600;
+  const builtinPages = tabs.filter((tb) => tb.page !== 7).map((tb) => tb.page);
+  let page = builtinPages[0] ?? 0;
+  if (cur === noMusicId) page = builtinPages[0] ?? 0;
+  else if (cur >= customStart) page = 7;
+  else {
+    const hit = tabs.find((tb) => (pages[String(tb.page)] || []).some((e) => e.id === cur));
+    if (hit) page = hit.page;
+  }
+  let customPage = 0;
+  const CUSTOM_PAGE_SIZE = 10;
+  let modal = null;
+  const cleanup = () => {
+    stopBgmPreview();
+    state.bgmStatusEl = null;
+    state.bgmIdleText = '';
+  };
+  const body = document.createElement('div');
+  body.className = 'bgm-picker';
+  const left = document.createElement('div');
+  left.className = 'bgm-main';
+  const statusRow = document.createElement('div');
+  statusRow.className = 'bgm-status-row';
+  const statusEl = document.createElement('div');
+  statusEl.className = 'readout bgm-status';
+  statusEl.id = 'bgm-status';
+  state.bgmStatusEl = statusEl;
+  const pauseBtn = document.createElement('button');
+  pauseBtn.type = 'button';
+  pauseBtn.className = 'bgm-stop';
+  pauseBtn.textContent = t('bgm.stopToggle');
+  pauseBtn.title = t('bgm.stopToggleHint');
+  pauseBtn.onclick = () => toggleBgmPreviewPause();
+  statusRow.appendChild(statusEl);
+  statusRow.appendChild(pauseBtn);
+  left.appendChild(statusRow);
+  const listEl = document.createElement('div');
+  listEl.className = 'bgm-list';
+  left.appendChild(listEl);
+  const customCtrl = document.createElement('div');
+  customCtrl.className = 'bgm-custom-controls';
+  left.appendChild(customCtrl);
+  const right = document.createElement('div');
+  right.className = 'bgm-tabs';
+  const tabHead = document.createElement('div');
+  tabHead.className = 'readout bgm-tabs-head';
+  tabHead.textContent = t('bgm.seriesHead');
+  right.appendChild(tabHead);
+  body.appendChild(left);
+  body.appendChild(right);
+
+  const dirInput = document.createElement('input');
+  dirInput.type = 'file';
+  dirInput.multiple = true;
+  dirInput.hidden = true;
+  dirInput.webkitdirectory = true;
+  dirInput.setAttribute('webkitdirectory', '');
+  const filesInput = document.createElement('input');
+  filesInput.type = 'file';
+  filesInput.multiple = true;
+  filesInput.hidden = true;
+  filesInput.accept = '.mp3,.ogg,.wav,.mod,.it,.xm,.s3m,.flac,.m4a,.aac,audio/*';
+
+  const importFiles = async (fileList, useDir) => {
+    try {
+      const all = Array.from(fileList || []);
+      const configFile = all.find((f) => String(f.name).toLowerCase() === 'listconfig.ini');
+      const audioFiles = all.filter((f) => isAudioFileName(f.name)).map((f) => ({
+        name: f.name, type: f.type || guessAudioMime(f.name), file: f,
+      }));
+      if (!audioFiles.length) { toast(t('bgm.noAudioFiles'), true); return; }
+      let configText = '';
+      if (configFile) {
+        try { configText = await configFile.text(); } catch { configText = ''; }
+      }
+      const configObj = { name: 'ListConfig.ini', text: configText };
+      const ordered = orderCustomMusicFiles([...audioFiles, configObj]);
+      const tracks = [];
+      for (const f of ordered) {
+        if (!f || !f.file) continue;
+        const data = await f.file.arrayBuffer();
+        tracks.push({ name: f.name, type: f.type || guessAudioMime(f.name), data });
+      }
+      let pack = state.customMusic.pack || 'Custom';
+      const firstRel = (all.find((f) => f.webkitRelativePath) || {}).webkitRelativePath || '';
+      if (useDir && firstRel) pack = firstRel.split('/')[0] || pack;
+      await saveCustomMusicPack(pack, tracks);
+      state.customMusic = { pack, tracks };
+      customPage = 0;
+      render();
+      toast(t('bgm.loaded', { n: tracks.length, pack }));
+    } catch (err) {
+      console.error(err);
+      toast(t('bgm.loadFailed', { msg: err.message }), true);
+    }
+  };
+  dirInput.onchange = async () => {
+    const files = dirInput.files;
+    const arr = files ? Array.from(files) : [];
+    dirInput.value = '';
+    if (arr.length) await importFiles(arr, true);
+  };
+  filesInput.onchange = async () => {
+    const files = filesInput.files;
+    const arr = files ? Array.from(files) : [];
+    filesInput.value = '';
+    if (arr.length) await importFiles(arr, false);
+  };
+
+  const selectBgm = (id) => {
+    cleanup();
+    modal.close();
+    commitHeaderValue('bgm', id);
+  };
+
+  const makeTrackButton = (label, id, track, title, isCustom) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'bgm-item' + (cur === id ? ' active' : '');
+    btn.textContent = label;
+    btn.dataset.id = String(id);
+    const preview = () => {
+      if (isCustom && track) {
+        playCustomBgm(track);
+      } else {
+        stopBgmPreview();
+        state.bgmIdleText = t('bgm.noBuiltinTitle', { title });
+        refreshBgmStatusText();
+      }
+    };
+    btn.onmouseenter = preview;
+    btn.onfocus = preview;
+    btn.onclick = () => selectBgm(id);
+    return btn;
+  };
+
+  const tabButtons = [];
+  for (const tb of tabs) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'bgm-tab' + (tb.page === page ? ' active' : '');
+    btn.textContent = tb.label;
+    btn.dataset.page = String(tb.page);
+    btn.onclick = () => {
+      page = tb.page;
+      customPage = 0;
+      stopBgmPreview();
+      render();
+    };
+    tabButtons.push(btn);
+    right.appendChild(btn);
+  }
+
+  const render = () => {
+    for (const btn of tabButtons) btn.classList.toggle('active', Number(btn.dataset.page) === page);
+    listEl.innerHTML = '';
+    customCtrl.innerHTML = '';
+    if (page === 7) {
+      const tracks = state.customMusic.tracks || [];
+      const totalPages = Math.max(1, Math.ceil(tracks.length / CUSTOM_PAGE_SIZE));
+      if (customPage >= totalPages) customPage = totalPages - 1;
+      if (customPage < 0) customPage = 0;
+      const info = document.createElement('div');
+      info.className = 'readout';
+      info.textContent = state.customMusic.pack
+        ? t('bgm.packInfo', { pack: state.customMusic.pack, n: tracks.length })
+        : t('bgm.customEmpty');
+      customCtrl.appendChild(info);
+      const row = document.createElement('div');
+      row.className = 'btn-row bgm-custom-buttons';
+      const loadDirBtn = document.createElement('button');
+      loadDirBtn.type = 'button';
+      loadDirBtn.textContent = t('bgm.loadDir');
+      loadDirBtn.onclick = () => dirInput.click();
+      const loadFilesBtn = document.createElement('button');
+      loadFilesBtn.type = 'button';
+      loadFilesBtn.textContent = t('bgm.loadFiles');
+      loadFilesBtn.onclick = () => filesInput.click();
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.textContent = t('bgm.refresh');
+      refreshBtn.onclick = async () => { await refreshCustomMusic(); customPage = 0; render(); };
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.textContent = t('bgm.clear');
+      clearBtn.onclick = async () => {
+        try {
+          await clearCustomMusicPack();
+          state.customMusic = { pack: '', tracks: [] };
+          customPage = 0;
+          stopBgmPreview();
+          render();
+        } catch (err) { toast(t('bgm.loadFailed', { msg: err.message }), true); }
+      };
+      row.append(loadDirBtn, loadFilesBtn, refreshBtn, clearBtn);
+      customCtrl.appendChild(row);
+      const pageRow = document.createElement('div');
+      pageRow.className = 'bgm-custom-pager';
+      const cPrev = document.createElement('button');
+      cPrev.type = 'button';
+      cPrev.textContent = t('bgPicker.prev');
+      cPrev.disabled = customPage <= 0;
+      cPrev.onclick = () => { if (customPage > 0) { customPage--; render(); } };
+      const pageInfo = document.createElement('span');
+      pageInfo.className = 'readout';
+      pageInfo.textContent = t('bgPicker.page', { page: customPage + 1, total: totalPages });
+      const cNext = document.createElement('button');
+      cNext.type = 'button';
+      cNext.textContent = t('bgPicker.next');
+      cNext.disabled = customPage >= totalPages - 1;
+      cNext.onclick = () => { if (customPage < totalPages - 1) { customPage++; render(); } };
+      pageRow.append(cPrev, pageInfo, cNext);
+      customCtrl.appendChild(pageRow);
+      customCtrl.appendChild(dirInput);
+      customCtrl.appendChild(filesInput);
+      state.bgmIdleText = t('bgm.customHint');
+      const start = customPage * CUSTOM_PAGE_SIZE;
+      for (let i = start; i < Math.min(tracks.length, start + CUSTOM_PAGE_SIZE); i++) {
+        const id = customStart + i;
+        const track = { id, name: tracks[i].name, type: tracks[i].type, data: tracks[i].data };
+        const label = t('bgm.customItem', { n: id - customStart + 1, name: track.name });
+        listEl.appendChild(makeTrackButton(label, id, track, track.name, true));
+      }
+      if (!tracks.length) {
+        const empty = document.createElement('div');
+        empty.className = 'readout bgm-empty';
+        empty.textContent = t('bgm.customEmpty');
+        listEl.appendChild(empty);
+      }
+    } else {
+      state.bgmIdleText = t('bgm.noBuiltin');
+      const entries = pages[String(page)] || [];
+      for (const e of entries) {
+        const label = e.title + '  #' + e.id;
+        listEl.appendChild(makeTrackButton(label, e.id, null, e.title, false));
+      }
+    }
+    refreshBgmStatusText();
+  };
+
+  const actions = [
+    {
+      label: t('bgm.noMusic'),
+      onClick: () => { cleanup(); selectBgm(noMusicId); },
+    },
+    { label: t('ui.cancel'), onClick: () => cleanup() },
+  ];
+  modal = openModal({
+    title: t('bgm.title'),
+    body,
+    actions,
+    wide: true,
+    onDismiss: cleanup,
+  });
+  render();
+}
+
+
+/* ------------------------------------------------------------------ */
 /* 物件面板                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -2260,6 +3047,49 @@ function applyPipeEditorState(item, next) {
   item.dirOut = dirOut;
   item.dirty = true;
   return true;
+}
+
+/** 参数范围校验：返回 i18n 键或 null */
+function paramValueError(item, f, values) {
+  const v = Math.trunc(Number(values[f.key]));
+  if (!Number.isFinite(v)) return 'toast.invalidNumber';
+  if (item.cat === 0 && (item.code === 40 || item.code === 41)) {
+    if (f.key === 'swimType' || f.key === 'flyType') {
+      if (v < 0 || v > 2) return 'toast.fishStyleRange';
+    }
+    if (f.key === 'tailY' && v < item.y) return 'toast.fishTailBelow';
+  }
+  if (item.cat === 2 && item.code === 32) {
+    if (f.key === 'target' && (v < -64 || v > COORD_MAX)) return 'toast.fluidTargetRange';
+    if (f.key === 'velocity' && (v < 0 || v > 9)) return 'toast.fluidVelocityRange';
+    if (f.key === 'type' && (v < 0 || v > 2)) return 'toast.fluidTypeRange';
+    if (f.key === 'areaEndX' && v < item.x + 32) return 'toast.fluidAreaMin';
+    if (f.key === 'areaEndY' && v < item.y + 32) return 'toast.fluidAreaMin';
+  }
+  if (item.cat === 2 && item.code === 34) {
+    if (f.key === 'camEndX' && v < item.x + 640) return 'toast.cameraTooSmall';
+    if (f.key === 'camEndY' && v < item.y + 480) return 'toast.cameraTooSmall';
+  }
+  return null;
+}
+
+function itemPositionError(item, prop, next) {
+  if (!Number.isInteger(next) || !isValidCoordValue(next)) return 'toast.coordRange';
+  const nx = prop === 'x' ? next : item.x;
+  const ny = prop === 'y' ? next : item.y;
+  if (item.cat === 2 && item.code === 34) {
+    const v = readExtra(2, 34, item.extra);
+    if (v.camEndX < nx + 640 || v.camEndY < ny + 480) return 'toast.cameraTooSmall';
+  }
+  if (item.cat === 2 && item.code === 32) {
+    const v = readExtra(2, 32, item.extra);
+    if (v.type === 2 && (v.areaEndX < nx + 32 || v.areaEndY < ny + 32)) return 'toast.fluidAreaMin';
+  }
+  if (item.cat === 0 && (item.code === 40 || item.code === 41) && prop === 'y') {
+    const v = readExtra(0, item.code, item.extra);
+    if (v.tailY < ny) return 'toast.fishTailBelow';
+  }
+  return null;
 }
 
 function buildItemPane() {
@@ -2381,6 +3211,12 @@ function buildItemPane() {
         input.value = old;
         return;
       }
+      const posErr = itemPositionError(item, prop, next);
+      if (posErr) {
+        toast(t(posErr), true);
+        input.value = old;
+        return;
+      }
       if (next === old) return;
       item[prop] = next;
       item.dirty = true;
@@ -2415,6 +3251,12 @@ function buildItemPane() {
         const oldExtra = item.extra;
         const nextValues = { ...readExtra(item.cat, item.code, oldExtra) };
         nextValues[f.key] = val;
+        const rangeErr = paramValueError(item, f, nextValues);
+        if (rangeErr) {
+          toast(t(rangeErr), true);
+          buildItemPane();
+          return;
+        }
         const nextExtra = writeExtra(item.cat, item.code, nextValues, oldExtra);
         if (nextExtra === oldExtra) return;
         item.extra = nextExtra;
@@ -2428,6 +3270,17 @@ function buildItemPane() {
       if (range) {
         // 场景控制元件的 7 项天气等级：与关卡设置一致用滑条（1.8 编辑器同样用滑条）
         row.appendChild(rangeControl(values[f.key], range, (v) => commitValue(Number(v))));
+      } else if (f.options) {
+        const select = document.createElement('select');
+        for (const opt of f.options) {
+          const o = document.createElement('option');
+          o.value = String(opt.value);
+          o.textContent = t(opt.labelKey) || String(opt.value);
+          select.appendChild(o);
+        }
+        select.value = String(values[f.key] ?? 0);
+        select.onchange = () => commitValue(Number(select.value));
+        row.appendChild(select);
       } else {
         const input = document.createElement(f.type === 'text' ? 'textarea' : 'input');
         if (f.type === 'text') {
@@ -2649,6 +3502,7 @@ function render() {
   drawItems(lv, vx, vy, viewW, viewH);
   drawHover(lv);
   if (state.tool && state.tool.kind === 'pipe') drawPipeWizardPreview(lv);
+  if (state.regionDrag) drawRegionDragPreview(lv);
 }
 
 /**
@@ -2880,6 +3734,7 @@ function drawRegionOverlays(lv, vx, vy, viewW, viewH, margin) {
       ctx.strokeRect(rx1 + 0.5, ry1 + 0.5, rx2 - rx1 - 1, ry2 - ry1 - 1);
       ctx.restore();
       drawPanoSprite(item.code === 40 ? 's_swimfishend' : 's_flyfishend', style, h.endX, h.endY);
+      drawPanoSprite('s_fishlabel', item.code === 40 ? style : style + 3, rx1, ry1 - 16);
     } else if (item.cat === 2 && item.code === 32) {
       const h = regionHandleRect(item);
       if (!h) continue;
@@ -3322,7 +4177,7 @@ function placeObject(cat, code, cx, cy, opts = {}) {
     if (!opts.quiet) toast(t(conflict), true);
     return null;
   }
-  const item = lv.addItem({ cat, code, x: sx, y: sy, extra: '', raw: '', dirty: true });
+  const item = lv.addItem({ cat, code, x: sx, y: sy, extra: opts.extra || '', raw: '', dirty: true });
   pushCommand(t('cmd.place'),
     () => { lv.removeItem(item); if (state.selected === item) state.selected = null; afterMutation(); },
     () => { lv.addItem(item); afterMutation(); });
@@ -3716,6 +4571,7 @@ canvas.addEventListener('pointerdown', (e) => {
     state.touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (state.touchPointers.size >= 2) {
       cancelPendingClick();
+      cancelRegionDrag();
       state.lastPointerDown = null;
       state.touchGestureSuppressed = true;
       state.pointerDown = false;
@@ -3750,6 +4606,23 @@ canvas.addEventListener('pointerdown', (e) => {
       state.eraserCell = `${cx},${cy}`;
       eraseAt(cx, cy);
       return;
+    }
+    if (state.tool.kind === 'object') {
+      const tcat = state.tool.cat;
+      const tcode = state.tool.code;
+      const regionKind = tcat === 2 && tcode === 34 ? 'camera'
+        : (tcat === 2 && tcode === 32 && state.fluidPlace.type === 2) ? 'fluid'
+          : (tcat === 0 && (tcode === 40 || tcode === 41)) ? 'fish' : null;
+      if (regionKind) {
+        if (state.accurate) endAccurateMove();
+        startRegionDrag(regionKind, tcode, cx, cy);
+        return;
+      }
+      if (tcat === 2 && tcode === 32) {
+        if (state.accurate) endAccurateMove();
+        placeFluidPoint(cx, cy);
+        return;
+      }
     }
     if (state.tool.kind === 'block' || state.tool.kind === 'object') {
       const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -3821,6 +4694,19 @@ canvas.addEventListener('pointermove', (e) => {
     updateStatus();
     requestRender();
   }
+  if (state.regionDrag) {
+    const lv = state.level;
+    const maxCx = Math.max(0, lv.cellsX - 1);
+    const maxCy = Math.max(0, lv.cellsY - 1);
+    const ncx = Math.min(maxCx, Math.max(0, cx));
+    const ncy = Math.min(maxCy, Math.max(0, cy));
+    if (ncx !== state.regionDrag.curCx || ncy !== state.regionDrag.curCy) {
+      state.regionDrag.curCx = ncx;
+      state.regionDrag.curCy = ncy;
+      requestRender();
+    }
+    return;
+  }
   if (state.suppressClick) return;
   if (state.pendingClick) {
     if (cx !== state.pendingClick.cx || cy !== state.pendingClick.cy) flushPendingClick();
@@ -3860,8 +4746,32 @@ function endPointer(e) {
   endStroke();
 }
 
-canvas.addEventListener('pointerup', endPointer);
-canvas.addEventListener('pointercancel', (e) => { cancelPendingClick(); endPointer(e); });
+canvas.addEventListener('pointerup', (e) => {
+  if (state.regionDrag) {
+    if (e.pointerType === 'touch') {
+      state.touchPointers.delete(e.pointerId);
+      if (state.touchPointers.size < 2) state.pinch = null;
+      if (state.touchPointers.size === 0) {
+        state.touchGestureSuppressed = false;
+        state.pointerDown = false;
+      }
+    } else {
+      state.pointerDown = false;
+    }
+    if (state.level && e.clientX != null) {
+      const w = screenToWorld(e.clientX, e.clientY);
+      const c = cellAt(w.x, w.y);
+      const lv = state.level;
+      state.regionDrag.curCx = Math.min(Math.max(0, lv.cellsX - 1), Math.max(0, c.cx));
+      state.regionDrag.curCy = Math.min(Math.max(0, lv.cellsY - 1), Math.max(0, c.cy));
+    }
+    state.suppressClick = false;
+    finishRegionDrag();
+    return;
+  }
+  endPointer(e);
+});
+canvas.addEventListener('pointercancel', (e) => { cancelRegionDrag(); cancelPendingClick(); endPointer(e); });
 
 canvas.addEventListener('pointerleave', () => {
   state.hover = { cx: -1, cy: -1 };
@@ -4081,6 +4991,11 @@ window.addEventListener('keydown', (e) => {
     else saveCurrent();
     return;
   }
+  if (key === 'f8' && state.bgmAudio) {
+    e.preventDefault();
+    toggleBgmPreviewPause();
+    return;
+  }
   if (inField) return;
   if (!ctrl && key === 'z') {
     if (!e.repeat) beginAccurateMove();
@@ -4107,6 +5022,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') { state.spaceDown = true; canvas.classList.add('pan'); }
   if (e.key === 'Delete' && state.selected) { e.preventDefault(); deleteItem(state.selected); }
   if (e.key === 'Escape') {
+    if (state.regionDrag) { cancelRegionDrag(); return; }
     if (state.pipeWizard) { cancelPipeWizard(); return; }
     closeDrawers(); state.selected = null; buildItemPane(); requestRender();
   }
@@ -4134,6 +5050,7 @@ window.addEventListener('keyup', (e) => {
 });
 window.addEventListener('blur', () => {
   if (state.accurate) endAccurateMove();
+  cancelRegionDrag();
   state.spaceDown = false;
   canvas.classList.remove('pan');
   cancelPendingClick();
