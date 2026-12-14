@@ -1,0 +1,238 @@
+/*
+ * items.js —— 物件图标、编辑器坐标补正、行内参数（extra）的读写
+ *
+ * 坐标补正来源：
+ *   Load_Script_Masta.gml  （保存坐标 -> 编辑器坐标）
+ *   Save_Script_Enemy.gml / Save_Script_Rest.gml （编辑器坐标 -> 保存坐标）
+ * 约定：editor = stored - loadDx / loadDy；stored = editor + loadDx / loadDy。
+ *
+ * 行内参数来源：Load_Script_Masta.gml + Save_Script_*.gml 的 string_copy 位置。
+ */
+
+import { decodeCoord, encodeCoord } from './level.js';
+
+/** 编辑器坐标补正：cat -> code -> [loadDx, loadDy]；未列出的物件为 [0,0] */
+const OFFSETS = {
+  0: {
+    1: [16, 16], 31: [16, 16], 32: [16, 16],
+    2: [14, 14], 3: [14, 14], 34: [14, 14], 38: [14, 14],
+    4: [15, 17], 33: [15, 17], 35: [15, 17],
+    5: [17, 15], 25: [17, 18],
+    10: [15, 8], 48: [15, 8],
+    12: [16, 17], 13: [16, 17], 14: [16, 17], 15: [16, 17],
+    19: [17, 10], 27: [17, 10],
+    21: [14, 0],
+    6: [16, 0], 8: [16, 0], 9: [16, 0], 23: [16, 0],
+    44: [16, 0], 45: [16, 0], 46: [16, 0], 47: [16, 0],
+    7: [16, -1],
+  },
+  1: { 19: [-1, 0], 20: [-1, 0], 21: [-1, 0] },
+  2: { 17: [-32, 0], 19: [16, 32] },
+};
+
+export function loadOffset(cat, code) {
+  const table = OFFSETS[cat];
+  if (!table) return [0, 0];
+  return table[code] || [0, 0];
+}
+
+/** 保存坐标 -> 编辑器坐标 */
+export function toEditor(cat, code, x, y) {
+  const [dx, dy] = loadOffset(cat, code);
+  return [x - dx, y - dy];
+}
+
+/** 编辑器坐标 -> 保存坐标 */
+export function toStored(cat, code, x, y) {
+  const [dx, dy] = loadOffset(cat, code);
+  return [x + dx, y + dy];
+}
+
+/** 三位物品编号（0 类 -> 001，4 类 -> 4） */
+export function codeLabel(cat, code) {
+  if (cat === 4) return '4';
+  if (cat === 6) return '6';
+  return String(cat) + String(code ?? 0).padStart(2, '0');
+}
+
+export function itemName(cat, code) {
+  const M = globalThis.SMWP_MANIFEST;
+  const key = codeLabel(cat, code);
+  return (M && M.names && M.names[key]) || '';
+}
+
+/**
+ * 图标描述：{bank, frame, ax, ay, alpha}
+ * ax/ay 是 GM 绘制代码里的补正（draw_sprite(bank, frame, x+ax, y+ay)），
+ * 实际贴图左上角 = x + ax - originX, y + ay - originY。
+ */
+export function iconFor(cat, code) {
+  const M = globalThis.SMWP_MANIFEST || {};
+  const banks = M.banks || {};
+  const has = (name) => !!banks[name];
+  if (cat === 0) {
+    if (code === 49 && has('s_flamegun')) return { bank: 's_flamegun', frame: 0, ax: 0, ay: 0 };
+    if (has('s_enemiesbank')) return { bank: 's_enemiesbank', frame: Math.max(0, code - 1), ax: 16, ay: 32 };
+  }
+  if (cat === 1) {
+    if (code >= 44 && code <= 46 && has('s_tankwheel')) {
+      return { bank: 's_tankwheel', frame: (code - 44) * 3, ax: 16, ay: 32 };
+    }
+    if (has('s_sceneriesbank')) return { bank: 's_sceneriesbank', frame: Math.max(0, code - 1), ax: 0, ay: 0 };
+  }
+  if (cat === 2) {
+    if (code >= 1 && code <= 16 && has('s_markersbank')) {
+      return { bank: 's_markersbank', frame: code, ax: 0, ay: 0 };
+    }
+    const table = {
+      17: ['s_markersbank2', 0, 0, 32, 1],
+      18: ['s_markersbank3', 0, 0, 0, 0.45],
+      19: ['s_markersbank4', 0, 0, 0, 1],
+      20: ['s_checkpoint', 0, 0, 0, 1],
+      21: ['s_markersbank', 17, 0, 0, 1],
+      22: ['s_sealroof', 0, 0, 0, 0.45],
+      23: ['s_scrollcenter', 0, 0, 0, 0.45],
+      24: ['s_onlyyou', 0, 0, 0, 0.45],
+      25: ['s_platforms', 0, 0, 0, 1],
+      26: ['s_pointblock5', 0, 0, 0, 1],
+      27: ['s_pointblock6', 0, 0, 0, 1],
+      28: ['s_yinyang', 1, 0, 0, 1],
+      29: ['s_yinyang', 0, 0, 0, 1],
+      30: ['s_ice', 0, 0, 0, 0.8],
+      31: ['s_ledge', 0, 0, 0, 0.45],
+      32: ['s_waterchanger', 0, 0, 0, 1],
+      33: ['s_bgmchange', 0, 0, 0, 1],
+    };
+    const hit = table[code];
+    if (hit && has(hit[0])) {
+      return { bank: hit[0], frame: hit[1], ax: hit[2], ay: hit[3], alpha: hit[4] };
+    }
+  }
+  if (cat === 3 && has('s_edbonusbank')) {
+    return { bank: 's_edbonusbank', frame: Math.max(0, code - 1), ax: 0, ay: 0 };
+  }
+  return null;
+}
+
+/** 调色板可用编号 */
+export function paletteCodes(cat) {
+  const M = globalThis.SMWP_MANIFEST || {};
+  const banks = M.banks || {};
+  if (cat === 0) {
+    const frames = (banks.s_enemiesbank && banks.s_enemiesbank.frames) || 48;
+    const list = [];
+    for (let i = 1; i <= frames; i++) list.push(i);
+    list.push(49);
+    return list;
+  }
+  if (cat === 1) {
+    const frames = (banks.s_sceneriesbank && banks.s_sceneriesbank.frames) || 43;
+    const list = [];
+    for (let i = 1; i <= frames; i++) list.push(i);
+    list.push(44, 45, 46);
+    return list;
+  }
+  if (cat === 2) return Array.from({ length: 34 }, (_, i) => i + 1);
+  if (cat === 3) {
+    const frames = (banks.s_edbonusbank && banks.s_edbonusbank.frames) || 27;
+    return Array.from({ length: frames }, (_, i) => i + 1);
+  }
+  return [];
+}
+
+/**
+ * 行内参数结构。返回 [{key,label,start,len,type:'num'|'coord'|'text'}]。
+ * 只覆盖编辑器里常用的可变参数；未覆盖的物件保持原始字符串编辑。
+ */
+export function extraFields(cat, code) {
+  if (cat === 0) {
+    if (code === 35) return [{ key: 'jumph', label: '跳跃高度', start: 0, len: 3, type: 'num' }];
+    if (code === 43) return [{ key: 'shell', label: '龟壳类型', start: 0, len: 2, type: 'num' }];
+    if (code === 17 || code === 22 || code === 37) {
+      return [{ key: 'spike', label: '刺类型', start: 0, len: 1, type: 'num' }];
+    }
+    if (code === 40 || code === 41) {
+      return [
+        { key: 'endX', label: '终点 X', start: 0, len: 4, type: 'coord' },
+        { key: 'endY', label: '终点 Y', start: 4, len: 4, type: 'coord' },
+        { key: 'style', label: '样式', start: 8, len: 1, type: 'num' },
+      ];
+    }
+    if (code === 49) {
+      return [
+        { key: 'dir', label: '方向 0上/1下/2左/3右', start: 0, len: 1, type: 'num' },
+        { key: 'cycle', label: '相位', start: 1, len: 1, type: 'num' },
+      ];
+    }
+  }
+  if (cat === 1) {
+    if (code === 42) return [{ key: 'block', label: '模仿方块编号', start: 0, len: 3, type: 'num' }];
+    if (code >= 44 && code <= 46) return [{ key: 'legacyType', label: '旧档类型', start: 0, len: 1, type: 'num' }];
+  }
+  if (cat === 2) {
+    if (code === 23) {
+      return [
+        { key: 'speed', label: '卷屏速度（×0.01px）', start: 0, len: 3, type: 'num' },
+        { key: 'orange', label: '橙色', start: 3, len: 1, type: 'num' },
+      ];
+    }
+    if (code === 25) {
+      return [
+        { key: 'type', label: '桥类型', start: 0, len: 3, type: 'num' },
+        { key: 'anime', label: '样式', start: 3, len: 3, type: 'num' },
+      ];
+    }
+    if (code === 26) return [{ key: 'text', label: '信息文本', start: 0, len: Infinity, type: 'text' }];
+    if (code >= 27 && code <= 29) return [{ key: 'color', label: '颜色', start: 0, len: 1, type: 'num' }];
+    if (code === 31) return [{ key: 'ledge', label: '半实心类型', start: 0, len: 1, type: 'num' }];
+    if (code === 32) {
+      return [
+        { key: 'target', label: '目标高度', start: 0, len: 4, type: 'coord' },
+        { key: 'velocity', label: '速度 0-9', start: 4, len: 1, type: 'num' },
+        { key: 'type', label: '类型', start: 5, len: 1, type: 'num' },
+        { key: 'endX', label: '区域终点 X', start: 6, len: 4, type: 'coord' },
+        { key: 'endY', label: '区域终点 Y', start: 10, len: 4, type: 'coord' },
+      ];
+    }
+    if (code === 34) {
+      return [
+        { key: 'endX', label: '镜头终点 X', start: 0, len: 4, type: 'coord' },
+        { key: 'endY', label: '镜头终点 Y', start: 4, len: 4, type: 'coord' },
+      ];
+    }
+  }
+  return [];
+}
+
+/** 读取 extra 为 {key: value}（缺失字段返回 0/''） */
+export function readExtra(cat, code, extra) {
+  const out = {};
+  for (const f of extraFields(cat, code)) {
+    const slice = f.type === 'text' ? (extra || '') : (extra || '').substr(f.start, f.len);
+    out[f.key] = f.type === 'coord' ? decodeCoord(slice || '0') : f.type === 'text' ? slice : Number(slice || 0) || 0;
+  }
+  return out;
+}
+
+/** 把 {key:value} 写回 extra（未覆盖的尾部原样保留） */
+export function writeExtra(cat, code, values, oldExtra = '') {
+  const fields = extraFields(cat, code);
+  if (!fields.length) return oldExtra;
+  if (fields[0].type === 'text') return String(values[fields[0].key] ?? '');
+  let maxEnd = 0;
+  let chars = (oldExtra || '').split('');
+  for (const f of fields) {
+    maxEnd = Math.max(maxEnd, f.start + f.len);
+    const v = values[f.key];
+    const text = f.type === 'coord' ? encodeCoord(v) : String(Math.max(0, Math.trunc(v))).padStart(f.len, '0');
+    for (let i = 0; i < f.len; i++) chars[f.start + i] = text[i] ?? '0';
+  }
+  while (chars.length < maxEnd) chars.push('0');
+  // 尾部可能是原样保留的额外参数，trim 掉多余的 0 会破坏语义，这里保持长度
+  return chars.join('');
+}
+
+/** 该物件是否支持结构化参数编辑 */
+export function hasStructuredFields(cat, code) {
+  return extraFields(cat, code).length > 0;
+}

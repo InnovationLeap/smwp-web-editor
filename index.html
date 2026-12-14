@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SMWP Web Editor</title>
+<link rel="icon" type="image/png" href="img/favicon.png">
+<link rel="stylesheet" href="css/app.css?v=20261214h">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">
+    <img class="logo-img" src="img/icon.png" alt="SMWP" width="26" height="26">
+    <span class="brand-text">Web Editor<small data-i18n="brand.sub">.smwl / .mfl</small></span>
+  </div>
+  <div class="group">
+    <button id="btn-new" data-i18n-title="btn.new">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 12v6M9 15h6"/></svg>
+      <span data-i18n="btn.new">新建</span>
+    </button>
+    <button id="btn-open" class="primary" data-i18n-title="btn.open" data-i18n-aria="btn.open">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      <span data-i18n="btn.open">打开关卡…</span>
+    </button>
+    <input id="file-input" type="file" accept=".smwl,.mfl,.smwlx,.txt" hidden>
+    <button id="btn-save" data-i18n-title="btn.save" data-i18n-aria="btn.save">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h8V3"/><path d="M8 21v-7h8v7"/></svg>
+      <span data-i18n="btn.save">保存 .smwl</span>
+    </button>
+    <button id="btn-save-plain" data-i18n-title="btn.plain">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/></svg>
+      <span data-i18n="btn.plain">明文</span>
+    </button>
+    <button id="btn-json" data-i18n-title="btn.json">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4C7 4 7 6 7 8s-2 2-2 4 2 2 2 4 2 4 2 4"/><path d="M15 4c2 0 2 2 2 4s2 2 2 4-2 2-2 4-2 4-2 4"/></svg>
+      <span data-i18n="btn.json">JSON</span>
+    </button>
+  </div>
+  <div class="group edit-actions">
+    <button id="btn-undo" data-i18n-title="btn.undo">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 6 6v1"/></svg>
+      <span data-i18n="btn.undo">撤销</span>
+    </button>
+    <button id="btn-redo" data-i18n-title="btn.redo">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5"/><path d="M20 12h-9a6 6 0 0 0-6 6v1"/></svg>
+      <span data-i18n="btn.redo">重做</span>
+    </button>
+    <span class="sep"></span>
+    <button id="btn-fit" data-i18n-title="btn.fit">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+      <span data-i18n="btn.fit">适应</span>
+    </button>
+    <span id="zoom-label" class="mono">100%</span>
+    <label class="chk"><input type="checkbox" id="chk-grid" checked><span data-i18n="btn.grid">网格</span></label>
+    <label class="chk"><input type="checkbox" id="chk-icons" checked><span data-i18n="btn.icons">图标</span></label>
+  </div>
+  <div class="group mobile-only">
+    <button id="btn-palette" data-i18n-title="btn.palette" data-i18n-aria="btn.palette">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 0-4h-1a2 2 0 0 1 0-4h5a3 3 0 0 0 3-3 7 7 0 0 0-8-7z"/><circle cx="8" cy="9" r="1"/><circle cx="12" cy="6.5" r="1"/><circle cx="16" cy="9" r="1"/></svg>
+      <span data-i18n="btn.palette">图库</span>
+    </button>
+    <button id="btn-props" data-i18n-title="btn.props" data-i18n-aria="btn.props">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="7" cy="17" r="2"/></svg>
+      <span data-i18n="btn.props">属性</span>
+    </button>
+  </div>
+  <div class="group ui-actions">
+    <button id="btn-theme" class="icon-btn" data-i18n-title="btn.theme.light" aria-label="theme">☀</button>
+    <button id="btn-lang" class="lang-btn" data-i18n="btn.lang">EN</button>
+  </div>
+  <div id="status" class="mono" data-i18n="status.noLevel">未打开关卡</div>
+</header>
+
+<main>
+  <aside id="left">
+    <nav class="tabs" id="palette-tabs">
+      <button data-cat="block" class="active" data-i18n="tab.terrain">地形</button>
+      <button data-cat="0" data-i18n="tab.enemy">敌人</button>
+      <button data-cat="1" data-i18n="tab.scenery">景物</button>
+      <button data-cat="2" data-i18n="tab.mark">标记</button>
+      <button data-cat="3" data-i18n="tab.bonus">奖励</button>
+    </nav>
+    <div class="panel-head">
+      <div id="block-pages" class="pages"></div>
+      <div id="palette-info" class="palette-info" data-i18n="palette.blockHint">地形：左键放置 / 右键擦除，Alt+左键吸取</div>
+    </div>
+    <div id="palette" class="palette"></div>
+  </aside>
+
+  <section id="stage">
+    <canvas id="canvas"></canvas>
+    <div id="hint" class="hint" data-i18n="hint.open">打开一个 .smwl 关卡开始编辑</div>
+    <div id="drop" class="drop" data-i18n="drop.hint">松开以读取关卡文件</div>
+    <div id="stage-tools" class="stage-tools">
+      <button id="m-undo" class="icon-btn" data-i18n-title="btn.undo" data-i18n-aria="btn.undo">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 6 6v1"/></svg>
+      </button>
+      <button id="m-redo" class="icon-btn" data-i18n-title="btn.redo" data-i18n-aria="btn.redo">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5"/><path d="M20 12h-9a6 6 0 0 0-6 6v1"/></svg>
+      </button>
+      <button id="m-fit" class="icon-btn" data-i18n-title="btn.fit" data-i18n-aria="btn.fit">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+      </button>
+      <button id="m-zoom-in" class="icon-btn" data-i18n-title="btn.zoomIn" data-i18n-aria="btn.zoomIn">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M11 8v6M8 11h6M20 20l-3.5-3.5"/></svg>
+      </button>
+      <button id="m-zoom-out" class="icon-btn" data-i18n-title="btn.zoomOut" data-i18n-aria="btn.zoomOut">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M8 11h6M20 20l-3.5-3.5"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <aside id="right">
+    <nav class="tabs" id="right-tabs">
+      <button data-pane="level" class="active" data-i18n="tab.level">关卡</button>
+      <button data-pane="item" data-i18n="tab.item">物件</button>
+      <button data-pane="check" data-i18n="tab.check">检查</button>
+    </nav>
+    <div id="pane-level" class="pane active"></div>
+    <div id="pane-item" class="pane"></div>
+    <div id="pane-check" class="pane"></div>
+  </aside>
+</main>
+
+<div id="backdrop" class="backdrop"></div>
+<div id="toast" class="toast"></div>
+<script src="js/manifest.js?v=20261214"></script>
+<script type="module" src="js/app.js?v=20261214h"></script>
+</body>
+</html>
