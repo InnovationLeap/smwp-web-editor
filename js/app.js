@@ -6,7 +6,7 @@
 
 import {
   Level, HEADER_FIELDS, CURRENT_VERSION,
-  decodeLevelFile, encodeLevelFile, validateLevel, formatIssue,
+  decodeLevelFile, encodeLevelFile, validateLevel, formatIssue, decodeCoord,
 } from './level.js';
 import {
   paletteCodes, iconFor, itemName, codeLabel, toEditor, toStored,
@@ -40,6 +40,8 @@ const state = {
   encoding: 'utf-8',
   gzipped: false,
   tool: { kind: 'block', id: 1 },
+  toolBeforeEraser: null,
+  eraserCell: null,
   page: 0,
   selected: null,
   view: { x: 0, y: 0, scale: 1 },
@@ -47,6 +49,8 @@ const state = {
   showGrid: true,
   showIcons: true,
   pixelCanvas: true,
+  showCode: false,
+  showBackground: true,
   exportMode: false,
   undo: [],
   redo: [],
@@ -98,11 +102,8 @@ const SUN_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circl
 const MOON_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>';
 
 function updateThemeButton() {
-  const btn = $('#btn-theme');
-  if (!btn) return;
-  const dark = currentTheme() === 'dark';
-  btn.innerHTML = dark ? SUN_ICON : MOON_ICON;
-  btn.title = t(dark ? 'btn.theme.light' : 'btn.theme.dark');
+  const box = $('#ed-dark');
+  if (box) box.checked = currentTheme() === 'dark';
 }
 
 function initTheme() {
@@ -121,18 +122,67 @@ function toggleTheme() {
 /* ---------- 画布分辨率 ---------- */
 
 const PIXEL_CANVAS_KEY = 'smwp.pixelCanvas';
+const DRAW_BG_KEY = 'smwp.showBackground';
 
 function initRenderPrefs() {
   try {
     const v = localStorage.getItem(PIXEL_CANVAS_KEY);
     if (v != null) state.pixelCanvas = v === '1';
+    const b = localStorage.getItem(DRAW_BG_KEY);
+    if (b != null) state.showBackground = b !== '0';
   } catch { /* ignore */ }
+}
+
+function setDrawBackground(on) {
+  state.showBackground = !!on;
+  try { localStorage.setItem(DRAW_BG_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+  const box = $('#ed-bg');
+  if (box) box.checked = state.showBackground;
+  requestRender();
+}
+
+function toggleDrawBackground() {
+  setDrawBackground(!state.showBackground);
 }
 
 function setPixelCanvas(on) {
   state.pixelCanvas = !!on;
   try { localStorage.setItem(PIXEL_CANVAS_KEY, on ? '1' : '0'); } catch { /* ignore */ }
   requestRender();
+}
+
+/* ---------- 代码显示 ---------- */
+
+const SHOW_CODE_KEY = 'smwp.showCode';
+
+function loadShowCodePref() {
+  try {
+    state.showCode = localStorage.getItem(SHOW_CODE_KEY) === '1';
+  } catch { /* ignore */ }
+}
+
+function setShowCode(on) {
+  state.showCode = !!on;
+  try { localStorage.setItem(SHOW_CODE_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+  renderPalette();
+  buildItemPane();
+}
+
+/** 物品名称显示：关闭代码时只显示名称，开启时显示 名称（编号） */
+function itemDisplayName(cat, code, withCode = state.showCode) {
+  const name = itemName(cat, code);
+  const label = codeLabel(cat, code);
+  if (!name) return label;
+  if (!withCode) return name;
+  return getLang() === 'zh' ? `${name}（${label}）` : `${name} (${label})`;
+}
+
+function blockDisplayName(id, withCode = state.showCode) {
+  const info = MANIFEST.blockCells[String(id)];
+  const label = info && info.label;
+  if (!label) return String(id);
+  if (!withCode) return label;
+  return getLang() === 'zh' ? `${label}（${id}）` : `${label} (${id})`;
 }
 
 /** 画布后备分辨率：像素模式固定 1x（CSS 像素），否则按系统 DPI */
@@ -474,7 +524,9 @@ async function buildPanorama() {
     const images = new Set();
     images.add(getImage('s_blocks_sheet', 0));
     const rows = (MANIFEST.bgTable || {})[String(lv.header.background)] || (MANIFEST.bgTable || {})['1'] || [];
-    for (const row of rows) images.add(getBackgroundImage(row.spr));
+    if (state.showBackground) {
+      for (const row of rows) images.add(getBackgroundImage(row.spr));
+    }
     for (const item of lv.items) {
       const code = sceneryDisplayCode(item);
       if (item.cat === 1 && code === 42) {
@@ -496,7 +548,7 @@ async function buildPanorama() {
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.fillStyle = canvasColors().floor;
     ctx.fillRect(0, 0, lv.width, lv.height);
-    drawBackground(lv, 0, 0, lv.width, lv.height);
+    if (state.showBackground) drawBackground(lv, 0, 0, lv.width, lv.height);
     drawTerrain(lv, 0, 0, lv.width, lv.height);
     ctx.save();
     ctx.beginPath();
@@ -544,6 +596,7 @@ async function exportPanorama(trigger) {
 /* ------------------------------------------------------------------ */
 
 function renderPalette() {
+  updateEraserButtons();
   const palette = $('#palette');
   const pages = $('#block-pages');
   palette.innerHTML = '';
@@ -592,11 +645,11 @@ function renderPalette() {
       tag.className = 'tag';
       tag.textContent = String(id);
       cell.appendChild(tag);
-      cell.title = info && info.label ? `${id} ${info.label}` : `${id}`;
+      cell.title = blockDisplayName(id);
       cell.onclick = () => {
         state.tool = { kind: 'block', id };
         renderPalette();
-        updateStatus(t('toast.pickBlock', { id }));
+        updateStatus(t('toast.pickBlock', { label: blockDisplayName(id) }));
         closeDrawersOnMobile();
       };
       palette.appendChild(cell);
@@ -631,11 +684,16 @@ function renderPalette() {
         const size = sizes[icon.bank];
         if (box && size) {
           // 按内容包围盒裁剪：景物库里 320x372 的画布只有 32x32 是图标，直接缩会看不见
-          const scale = Math.min(36 / box[2], 36 / box[3]);
+          // manifest 里的 box 是 PIL getbbox 的 [left, top, right, bottom]，要换算成宽高再居中
+          const bw = box[2] - box[0];
+          const bh = box[3] - box[1];
+          const scale = Math.min(36 / bw, 36 / bh);
+          // 背景定位区域是 padding-box（40px 格子去掉 1px 边框 = 38px）
+          const inner = 38;
           cell.style.backgroundImage = `url("${SPRITE_BASE}${icon.bank}/${icon.frame}.png")`;
           cell.style.backgroundSize = `${size[0] * scale}px ${size[1] * scale}px`;
           cell.style.backgroundPosition =
-            `${(40 - box[2] * scale) / 2 - box[0] * scale}px ${(40 - box[3] * scale) / 2 - box[1] * scale}px`;
+            `${(inner - bw * scale) / 2 - box[0] * scale}px ${(inner - bh * scale) / 2 - box[1] * scale}px`;
           cell.style.imageRendering = 'pixelated';
         } else {
           const img = getImage(icon.bank, icon.frame);
@@ -653,14 +711,13 @@ function renderPalette() {
     tag.className = 'tag';
     tag.textContent = String(code);
     cell.appendChild(tag);
-    const name = itemName(cat, code);
-    cell.title = `${codeLabel(cat, code)}${name ? ' ' + name : ''}`;
+    cell.title = itemDisplayName(cat, code);
     cell.onclick = () => {
       state.tool = { kind: 'object', cat, code };
       state.selected = null;
       buildItemPane();
       renderPalette();
-      updateStatus(t('toast.pickObj', { code: codeLabel(cat, code), name: name ? ' ' + name : '' }));
+      updateStatus(t('toast.pickObj', { label: itemDisplayName(cat, code) }));
       closeDrawersOnMobile();
     };
     palette.appendChild(cell);
@@ -676,7 +733,38 @@ const FLAGS = [
   'MFbeet', 'celeste', 'pipeout', 'fastpass', 'huddisplay', 'topdeath', 'stunblock',
 ];
 const WEATHER = ['rainy', 'fallingstars', 'snowy', 'thunder', 'windy', 'darkness', 'brightness'];
+/** 天气等级档位范围（对照 wiki 附加设置项：0 为无效果，上限即最高档） */
+const WEATHER_RANGES = {
+  rainy: { min: 0, max: 5 },
+  fallingstars: { min: 0, max: 3 },
+  snowy: { min: 0, max: 5 },
+  thunder: { min: 0, max: 1 },
+  windy: { min: 0, max: 3 },
+  darkness: { min: 0, max: 9 },
+  brightness: { min: 0, max: 5 },
+};
 const FLUID = ['T1', 'T2', 'velocity', 'delay'];
+
+/** 滑条控件：拖动时只刷新数值显示，松手（change）才提交并进入撤销栈 */
+function rangeControl(value, range, onCommit) {
+  const wrap = document.createElement('div');
+  wrap.className = 'slider-field';
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = String(range.min);
+  input.max = String(range.max);
+  input.step = '1';
+  const v = Number(value) || 0;
+  input.value = String(Math.max(range.min, Math.min(range.max, v)));
+  const out = document.createElement('output');
+  out.className = 'range-value';
+  out.textContent = input.value;
+  input.addEventListener('input', () => { out.textContent = input.value; });
+  input.addEventListener('change', () => onCommit(Number(input.value)));
+  wrap.appendChild(input);
+  wrap.appendChild(out);
+  return wrap;
+}
 
 function buildLevelPane() {
   const pane = $('#pane-level');
@@ -721,21 +809,6 @@ function buildLevelPane() {
   }
   pane.appendChild(head);
 
-  const display = document.createElement('div');
-  display.className = 'section';
-  display.innerHTML = `<h3>${t('level.display')}</h3>`;
-  const pixelRow = document.createElement('label');
-  pixelRow.className = 'chk';
-  pixelRow.title = t('level.pixelCanvasHint');
-  const pixelBox = document.createElement('input');
-  pixelBox.type = 'checkbox';
-  pixelBox.checked = state.pixelCanvas;
-  pixelBox.onchange = () => setPixelCanvas(pixelBox.checked);
-  pixelRow.appendChild(pixelBox);
-  pixelRow.appendChild(document.createTextNode(t('level.pixelCanvas')));
-  display.appendChild(pixelRow);
-  pane.appendChild(display);
-
   const flags = document.createElement('div');
   flags.className = 'section';
   flags.innerHTML = `<h3>${t('level.flags')}</h3>`;
@@ -745,8 +818,10 @@ function buildLevelPane() {
     const wrap = document.createElement('label');
     const input = document.createElement('input');
     input.type = 'checkbox';
-    input.checked = !!lv.getSetting(key, 0);
-    input.onchange = () => setSettingChecked(key, input.checked);
+    // HUD显示：0=开启、1=关闭（wiki 附加设置项），界面勾选表示“显示”
+    const inverted = key === 'huddisplay';
+    input.checked = inverted ? !lv.getSetting(key, 0) : !!lv.getSetting(key, 0);
+    input.onchange = () => setSettingChecked(key, inverted ? !input.checked : input.checked);
     wrap.appendChild(input);
     wrap.appendChild(document.createTextNode(t(`flag.${key}`)));
     box.appendChild(wrap);
@@ -759,7 +834,7 @@ function buildLevelPane() {
   layer.innerHTML = `<h3>${t('level.layer')}</h3>`;
   const layerRow = document.createElement('div');
   layerRow.className = 'field';
-  layerRow.innerHTML = '<label>layerord</label>';
+  layerRow.innerHTML = `<label>${t('field.layerord')}</label>`;
   const select = document.createElement('select');
   for (const v of [0, 1, 2]) {
     const opt = document.createElement('option');
@@ -774,7 +849,7 @@ function buildLevelPane() {
 
   const verRow = document.createElement('div');
   verRow.className = 'field';
-  verRow.innerHTML = '<label>version</label>';
+  verRow.innerHTML = `<label>${t('field.version')}</label>`;
   const verInput = document.createElement('input');
   verInput.type = 'number';
   verInput.value = lv.settings.has('version') ? lv.settings.get('version').value : '';
@@ -809,13 +884,7 @@ function buildLevelPane() {
     const row = document.createElement('div');
     row.className = 'field';
     row.innerHTML = `<label>${t(`weather.${key}`)}</label>`;
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.min = '0';
-    input.max = '9';
-    input.value = lv.getSetting(key, 0);
-    input.onchange = () => setSettingValue(key, Number(input.value));
-    row.appendChild(input);
+    row.appendChild(rangeControl(lv.getSetting(key, 0), WEATHER_RANGES[key], (v) => setSettingValue(key, v)));
     fluid.appendChild(row);
   }
   pane.appendChild(fluid);
@@ -830,6 +899,81 @@ function buildLevelPane() {
   panoBtn.onclick = () => exportPanorama(panoBtn);
   exportSec.appendChild(panoBtn);
   pane.appendChild(exportSec);
+}
+
+/** 编辑器设置：夜间模式、语言、显示（像素画布 / 代码显示） */
+function buildEditorPane() {
+  const pane = $('#pane-editor');
+  if (!pane) return;
+  pane.innerHTML = '';
+
+  const look = document.createElement('div');
+  look.className = 'section';
+  look.innerHTML = `<h3>${t('editor.appearance')}</h3>`;
+
+  const darkRow = document.createElement('label');
+  darkRow.className = 'chk';
+  darkRow.style.marginBottom = '8px';
+  const darkBox = document.createElement('input');
+  darkBox.type = 'checkbox';
+  darkBox.id = 'ed-dark';
+  darkBox.checked = currentTheme() === 'dark';
+  darkBox.onchange = () => setTheme(darkBox.checked ? 'dark' : 'light');
+  darkRow.appendChild(darkBox);
+  darkRow.appendChild(document.createTextNode(t('editor.darkMode')));
+  look.appendChild(darkRow);
+
+  const langRow = document.createElement('div');
+  langRow.className = 'field';
+  langRow.innerHTML = `<label>${t('editor.language')}</label>`;
+  const langSelect = document.createElement('select');
+  for (const [code, label] of [['zh', '简体中文'], ['en', 'English']]) {
+    const opt = document.createElement('option');
+    opt.value = code;
+    opt.textContent = label;
+    langSelect.appendChild(opt);
+  }
+  langSelect.value = getLang();
+  langSelect.onchange = () => setLang(langSelect.value);
+  langRow.appendChild(langSelect);
+  look.appendChild(langRow);
+  pane.appendChild(look);
+
+  const display = document.createElement('div');
+  display.className = 'section';
+  display.innerHTML = `<h3>${t('level.display')}</h3>`;
+  const bgRow = document.createElement('label');
+  bgRow.className = 'chk';
+  bgRow.title = t('editor.drawBackgroundHint');
+  const bgBox = document.createElement('input');
+  bgBox.type = 'checkbox';
+  bgBox.id = 'ed-bg';
+  bgBox.checked = state.showBackground;
+  bgBox.onchange = () => setDrawBackground(bgBox.checked);
+  bgRow.appendChild(bgBox);
+  bgRow.appendChild(document.createTextNode(t('editor.drawBackground')));
+  display.appendChild(bgRow);
+  const pixelRow = document.createElement('label');
+  pixelRow.className = 'chk';
+  pixelRow.title = t('level.pixelCanvasHint');
+  const pixelBox = document.createElement('input');
+  pixelBox.type = 'checkbox';
+  pixelBox.checked = state.pixelCanvas;
+  pixelBox.onchange = () => setPixelCanvas(pixelBox.checked);
+  pixelRow.appendChild(pixelBox);
+  pixelRow.appendChild(document.createTextNode(t('level.pixelCanvas')));
+  display.appendChild(pixelRow);
+  const codeRow = document.createElement('label');
+  codeRow.className = 'chk';
+  codeRow.title = t('level.showCodeHint');
+  const codeBox = document.createElement('input');
+  codeBox.type = 'checkbox';
+  codeBox.checked = state.showCode;
+  codeBox.onchange = () => setShowCode(codeBox.checked);
+  codeRow.appendChild(codeBox);
+  codeRow.appendChild(document.createTextNode(t('level.showCode')));
+  display.appendChild(codeRow);
+  pane.appendChild(display);
 }
 
 function updateLevelInfo() {
@@ -854,13 +998,22 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function settingLabel(key) {
+  for (const prefix of ['flag', 'fluid', 'weather', 'field']) {
+    const k = `${prefix}.${key}`;
+    const v = t(k);
+    if (v !== k) return v;
+  }
+  return key;
+}
+
 function setSettingChecked(key, on) {
   const lv = state.level;
   const old = lv.getSetting(key, 0);
   const next = on ? 1 : 0;
   if (old === next) return;
   lv.setSetting(key, next);
-  pushCommand(t('cmd.flag', { key }),
+  pushCommand(t('cmd.flag', { key: settingLabel(key) }),
     () => { lv.setSetting(key, old); afterMutation(); syncLevelPane(); },
     () => { lv.setSetting(key, next); afterMutation(); syncLevelPane(); });
   afterMutation();
@@ -874,7 +1027,7 @@ function setSettingValue(key, value) {
   const newSetting = lv.settings.get(key);
   const newEntry = lv.tail.find((e) => e.kind === 'setting' && e.setting === newSetting);
   const newIndex = lv.tail.indexOf(newEntry);
-  pushCommand(t('cmd.setting', { key }),
+  pushCommand(t('cmd.setting', { key: settingLabel(key) }),
     () => {
       if (old === undefined) {
         lv.settings.delete(key);
@@ -900,8 +1053,9 @@ function setSettingValue(key, value) {
 }
 
 function syncLevelPane() {
-  // 只同步轻量状态，避免重建导致输入焦点丢失
+  // 撤销/重做后重建设置面板，让滑条、输入框与关卡数据重新对齐
   updateLevelInfo();
+  buildLevelPane();
   requestRender();
 }
 
@@ -922,8 +1076,12 @@ function buildItemPane() {
   const head = document.createElement('div');
   head.className = 'section';
   const name = itemName(item.cat, item.code);
-  head.innerHTML = `<h3>${t('item.heading', { cat: catLabel(item.cat), code: codeLabel(item.cat, item.code) })}</h3>
-    <div class="readout">${escapeHtml(name || t('item.noName'))}<br>
+  const heading = state.showCode
+    ? t('item.heading', { cat: catLabel(item.cat), code: codeLabel(item.cat, item.code) })
+    : catLabel(item.cat);
+  const shownName = name ? itemDisplayName(item.cat, item.code) : (state.showCode ? codeLabel(item.cat, item.code) : t('item.noName'));
+  head.innerHTML = `<h3>${heading}</h3>
+    <div class="readout">${escapeHtml(shownName)}<br>
     ${t('item.stored')} <b class="mono">${item.x}, ${item.y}</b><br>
     ${t('item.editor')} <b class="mono">${toEditor(item.cat, item.code, item.x, item.y).join(', ')}</b></div>`;
   pane.appendChild(head);
@@ -965,19 +1123,12 @@ function buildItemPane() {
       row.className = 'field';
       if (f.type === 'text') row.classList.add('wide');
       row.innerHTML = `<label>${paramLabel(f)}</label>`;
-      const input = document.createElement(f.type === 'text' ? 'textarea' : 'input');
-      if (f.type === 'text') {
-        input.rows = 3;
-        input.value = values[f.key] ?? '';
-      } else {
-        input.type = 'number';
-        input.value = values[f.key] ?? 0;
-      }
-      input.onchange = () => {
+      const commitValue = (val) => {
         const oldExtra = item.extra;
         const nextValues = { ...readExtra(item.cat, item.code, oldExtra) };
-        nextValues[f.key] = f.type === 'text' ? input.value : Number(input.value) || 0;
+        nextValues[f.key] = val;
         const nextExtra = writeExtra(item.cat, item.code, nextValues, oldExtra);
+        if (nextExtra === oldExtra) return;
         item.extra = nextExtra;
         item.dirty = true;
         pushCommand(t('cmd.field', { label: paramLabel(f) }),
@@ -985,7 +1136,22 @@ function buildItemPane() {
           () => { item.extra = nextExtra; item.dirty = true; afterMutation(); buildItemPane(); });
         afterMutation();
       };
-      row.appendChild(input);
+      const range = f.type === 'num' ? WEATHER_RANGES[f.key] : null;
+      if (range) {
+        // 场景控制元件的 7 项天气等级：与关卡设置一致用滑条（1.8 编辑器同样用滑条）
+        row.appendChild(rangeControl(values[f.key], range, (v) => commitValue(Number(v))));
+      } else {
+        const input = document.createElement(f.type === 'text' ? 'textarea' : 'input');
+        if (f.type === 'text') {
+          input.rows = 3;
+          input.value = values[f.key] ?? '';
+        } else {
+          input.type = 'number';
+          input.value = values[f.key] ?? 0;
+        }
+        input.onchange = () => commitValue(f.type === 'text' ? input.value : Number(input.value) || 0);
+        row.appendChild(input);
+      }
       sec.appendChild(row);
     }
     pane.appendChild(sec);
@@ -1151,7 +1317,7 @@ function render() {
   ctx.fillStyle = colors.floor;
   ctx.fillRect(0, 0, lv.width, lv.height);
 
-  drawBackground(lv, vx, vy, viewW, viewH);
+  if (state.showBackground) drawBackground(lv, vx, vy, viewW, viewH);
   drawTerrain(lv, vx, vy, viewW, viewH);
   if (state.showGrid) drawGrid(lv, vx, vy, viewW, viewH);
   drawItems(lv, vx, vy, viewW, viewH);
@@ -1285,6 +1451,17 @@ function drawGrid(lv, vx, vy, viewW, viewH) {
 function drawItems(lv, vx, vy, viewW, viewH) {
   const margin = 256;
   const scale = state.view.scale;
+  // 镜头控制元件（标记 34）：GM 编辑器会画出起点/终点图标和区域红框。
+  // 先画所有区域（框 + 终点图标），再画物件图标，避免红框盖住图标。
+  for (const item of lv.items) {
+    const region = cameraRegion(item);
+    if (!region) continue;
+    const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+    const rx1 = Math.max(ex + CELL, region.endX);
+    const ry1 = Math.max(ey + CELL, region.endY);
+    if (rx1 < vx - margin || ry1 < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
+    drawCameraRegion(ex, ey, region.endX, region.endY);
+  }
   for (const item of lv.items) {
     const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
     if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
@@ -1311,6 +1488,29 @@ function drawItems(lv, vx, vy, viewW, viewH) {
       ctx.setLineDash([]);
     }
   }
+}
+
+/** 镜头控制元件（标记 34）的终点坐标：extra = endX(4) + endY(4)，与起点同为存档坐标 */
+function cameraRegion(item) {
+  if (item.cat !== 2 || item.code !== 34) return null;
+  const extra = item.extra || '';
+  return { endX: decodeCoord(extra.slice(0, 4)), endY: decodeCoord(extra.slice(4, 8)) };
+}
+
+/** 复刻 o_edmarkerblock.gml case 34：s_cameraend 画在 (endX-32,endY-32)，红框 (x,y)-(endX-1,endY-1) */
+function drawCameraRegion(ex, ey, endX, endY) {
+  if (!(endX > ex && endY > ey)) return;
+  const img = getImage('s_cameraend', 0);
+  if (img && img.ok) {
+    const [ox, oy] = BANK_ORIGIN('s_cameraend');
+    ctx.drawImage(img, endX - CELL - ox, endY - CELL - oy);
+  }
+  ctx.save();
+  ctx.strokeStyle = 'rgb(173,16,0)';
+  const lw = 1.5 / state.view.scale;
+  ctx.lineWidth = lw;
+  ctx.strokeRect(ex + lw / 2, ey + lw / 2, endX - ex - lw, endY - ey - lw);
+  ctx.restore();
 }
 
 /** 景物 44 是旧档「坦克轮子 + 类型」写法：载入时按第 12 位转成 44/45/46 */
@@ -1375,6 +1575,14 @@ function drawHover(lv) {
   if (cx < 0 || cy < 0 || !state.tool) return;
   const colors = canvasColors();
   const scale = state.view.scale;
+  if (state.tool.kind === 'eraser') {
+    ctx.fillStyle = 'rgba(224, 96, 96, .28)';
+    ctx.fillRect(cx * CELL, cy * CELL, CELL, CELL);
+    ctx.strokeStyle = '#e06060';
+    ctx.lineWidth = 1.5 / scale;
+    ctx.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
+    return;
+  }
   if (state.tool.kind === 'block') {
     const id = state.tool.id;
     const info = MANIFEST.blockCells[String(id)];
@@ -1488,13 +1696,33 @@ function eraseAt(cx, cy) {
   }
 }
 
+function updateEraserButtons() {
+  const active = state.tool && state.tool.kind === 'eraser';
+  document.querySelectorAll('.eraser-btn').forEach((btn) => btn.classList.toggle('active', active));
+}
+
+function toggleEraser() {
+  if (state.tool && state.tool.kind === 'eraser') {
+    state.tool = state.toolBeforeEraser || { kind: 'block', id: 1 };
+    state.toolBeforeEraser = null;
+    updateStatus();
+  } else {
+    state.toolBeforeEraser = state.tool;
+    state.tool = { kind: 'eraser' };
+    updateStatus(t('toast.pickEraser'));
+  }
+  updateEraserButtons();
+  renderPalette();
+  requestRender();
+}
+
 function pickAt(cx, cy) {
   const list = itemsInCell(cx, cy);
   if (list.length) {
     const it = list[list.length - 1];
     state.tool = { kind: 'object', cat: it.cat, code: it.code };
     renderPalette();
-    updateStatus(t('toast.pickedObj', { code: codeLabel(it.cat, it.code) }));
+      updateStatus(t('toast.pickedObj', { label: itemDisplayName(it.cat, it.code) }));
     closeDrawersOnMobile();
     return;
   }
@@ -1503,7 +1731,7 @@ function pickAt(cx, cy) {
     state.tool = { kind: 'block', id };
     state.page = pageOfBlock(id);
     renderPalette();
-    updateStatus(t('toast.pickedBlock', { id }));
+      updateStatus(t('toast.pickedBlock', { label: blockDisplayName(id) }));
     closeDrawersOnMobile();
   }
 }
@@ -1555,6 +1783,11 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (e.button === 0) {
     if (e.altKey) { pickAt(cx, cy); return; }
+    if (state.tool.kind === 'eraser') {
+      state.eraserCell = `${cx},${cy}`;
+      eraseAt(cx, cy);
+      return;
+    }
     if (state.tool.kind === 'block') {
       beginStroke();
       paintCell(cx, cy, state.tool.id);
@@ -1602,7 +1835,13 @@ canvas.addEventListener('pointermove', (e) => {
     updateStatus();
     requestRender();
   }
-  if (state.stroke && state.tool.kind === 'block') {
+  if (state.tool.kind === 'eraser' && (e.buttons & 1) && !e.altKey) {
+    const key = `${cx},${cy}`;
+    if (state.eraserCell !== key) {
+      state.eraserCell = key;
+      eraseAt(cx, cy);
+    }
+  } else if (state.stroke && state.tool.kind === 'block') {
     paintCell(cx, cy, state.tool.id);
   } else if (state.tool.kind === 'object' && (e.buttons & 1) && !e.altKey) {
     placeObject(state.tool.cat, state.tool.code, cx, cy);
@@ -1619,6 +1858,7 @@ function endPointer(e) {
     state.panning = null;
     canvas.classList.remove('panning');
   }
+  state.eraserCell = null;
   endStroke();
 }
 
@@ -1678,10 +1918,10 @@ $('#btn-redo').onclick = redo;
 $('#btn-fit').onclick = fitView;
 $('#chk-grid').onchange = (e) => { state.showGrid = e.target.checked; requestRender(); };
 $('#chk-icons').onchange = (e) => { state.showIcons = e.target.checked; requestRender(); };
-$('#btn-theme').onclick = toggleTheme;
-$('#btn-lang').onclick = () => setLang(getLang() === 'zh' ? 'en' : 'zh');
-$('#btn-palette').onclick = () => toggleDrawer('left');
-$('#btn-props').onclick = () => toggleDrawer('right');
+$('#btn-eraser').onclick = toggleEraser;
+$('#m-eraser').onclick = toggleEraser;
+$('#btn-palette').onclick = () => toggleSidebar('left');
+$('#btn-props').onclick = () => toggleSidebar('right');
 $('#backdrop').onclick = closeDrawers;
 $('#m-undo').onclick = undo;
 $('#m-redo').onclick = redo;
@@ -1706,6 +1946,7 @@ function zoomBy(factor) {
 
 function closeDrawers() {
   document.body.classList.remove('panel-left', 'panel-right', 'panel-open');
+  updateSidebarButtons();
 }
 
 function toggleDrawer(which) {
@@ -1716,20 +1957,73 @@ function toggleDrawer(which) {
     document.body.classList.add(cls, 'panel-open');
     if (which === 'left') requestAnimationFrame(() => renderPalette());
   }
+  updateSidebarButtons();
 }
 
 function closeDrawersOnMobile() {
   if (window.matchMedia && window.matchMedia('(max-width: 860px)').matches) closeDrawers();
 }
 
+/* ---------- 桌面端侧栏折叠 ---------- */
+
+const SIDEBAR_KEYS = { left: 'smwp.sidebar.left', right: 'smwp.sidebar.right' };
+
+function isMobileLayout() {
+  return !!(window.matchMedia && window.matchMedia('(max-width: 860px)').matches);
+}
+
+function setSidebarVisible(side, visible) {
+  document.body.classList.toggle(`hide-${side}`, !visible);
+  try { localStorage.setItem(SIDEBAR_KEYS[side], visible ? '1' : '0'); } catch { /* ignore */ }
+  updateSidebarButtons();
+  requestAnimationFrame(() => {
+    if (side === 'left') renderPalette();
+    requestRender();
+  });
+}
+
+function toggleSidebar(side) {
+  if (isMobileLayout()) {
+    toggleDrawer(side);
+    return;
+  }
+  setSidebarVisible(side, document.body.classList.contains(`hide-${side}`));
+}
+
+function updateSidebarButtons() {
+  const mobile = isMobileLayout();
+  for (const side of ['left', 'right']) {
+    const btn = $(side === 'left' ? '#btn-palette' : '#btn-props');
+    if (!btn) continue;
+    const open = mobile
+      ? document.body.classList.contains(`panel-${side}`)
+      : !document.body.classList.contains(`hide-${side}`);
+    const label = t(`sidebar.${open ? 'hide' : 'show'}${side === 'left' ? 'Left' : 'Right'}`);
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+}
+
+function initSidebarPrefs() {
+  for (const side of ['left', 'right']) {
+    let hidden = false;
+    try { hidden = localStorage.getItem(SIDEBAR_KEYS[side]) === '0'; } catch { /* ignore */ }
+    if (hidden) document.body.classList.add(`hide-${side}`);
+  }
+  updateSidebarButtons();
+}
+
 function onLangChange() {
   document.title = t('app.title');
   updateThemeButton();
   buildLevelPane();
+  buildEditorPane();
   buildItemPane();
   renderCheck();
   renderPalette();
   updateStatus();
+  updateSidebarButtons();
   requestRender();
 }
 document.addEventListener('langchange', onLangChange);
@@ -1745,6 +2039,7 @@ document.querySelectorAll('#right-tabs button').forEach((b) => {
     document.querySelectorAll('#right-tabs button').forEach((x) => x.classList.toggle('active', x === b));
     document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${b.dataset.pane}`));
     if (b.dataset.pane === 'check') renderCheck();
+    if (b.dataset.pane === 'editor') buildEditorPane();
   };
 });
 
@@ -1789,6 +2084,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Delete' && state.selected) { e.preventDefault(); deleteItem(state.selected); }
   if (e.key === 'Escape') { closeDrawers(); state.selected = null; buildItemPane(); requestRender(); }
   if (key === 'g') { state.showGrid = !state.showGrid; $('#chk-grid').checked = state.showGrid; requestRender(); }
+  if (key === 'f6') { e.preventDefault(); toggleDrawBackground(); }
 });
 window.addEventListener('keyup', (e) => {
   if (e.code === 'Space') { state.spaceDown = false; canvas.classList.remove('pan'); }
@@ -1801,6 +2097,7 @@ window.addEventListener('blur', () => {
 let paletteResizeTimer = 0;
 window.addEventListener('resize', () => {
   requestRender();
+  updateSidebarButtons();
   clearTimeout(paletteResizeTimer);
   paletteResizeTimer = setTimeout(() => {
     const tab = document.querySelector('#palette-tabs button.active');
@@ -1811,10 +2108,13 @@ window.addEventListener('resize', () => {
 initLang();
 initTheme();
 initRenderPrefs();
+loadShowCodePref();
 applyStatic(document);
+initSidebarPrefs();
 document.title = t('app.title');
 updateThemeButton();
 buildLevelPane();
+buildEditorPane();
 buildItemPane();
 renderCheck();
 renderPalette();
@@ -1845,6 +2145,9 @@ globalThis.SMWP_EDITOR = {
   renderPalette,
   selectItem,
   eraseAt,
+  toggleEraser,
+  setDrawBackground,
+  toggleDrawBackground,
   placeObject,
   deleteItem,
   setSettingValue,
@@ -1854,6 +2157,9 @@ globalThis.SMWP_EDITOR = {
   setTheme,
   toggleTheme,
   setPixelCanvas,
+  setShowCode,
+  toggleSidebar,
+  setSidebarVisible,
   serialize: () => state.level && state.level.serialize(),
   exportBytes: async (compress = true) => Array.from(await encodeLevelFile(state.level.serialize(), { compress })),
   exportBase64: async (compress = true) => {

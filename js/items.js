@@ -102,6 +102,7 @@ export function iconFor(cat, code) {
       31: ['s_ledge', 0, 0, 0, 0.45],
       32: ['s_waterchanger', 0, 0, 0, 1],
       33: ['s_bgmchange', 0, 0, 0, 1],
+      34: ['s_camerabegin', 0, 0, 0, 1],
     };
     const hit = table[code];
     if (hit && has(hit[0])) {
@@ -149,13 +150,28 @@ export function extraFields(cat, code) {
     if (code === 35) return [{ key: 'jumph', label: '跳跃高度', start: 0, len: 3, type: 'num' }];
     if (code === 43) return [{ key: 'shell', label: '龟壳类型', start: 0, len: 2, type: 'num' }];
     if (code === 17 || code === 22 || code === 37) {
-      return [{ key: 'spike', label: '刺类型', start: 0, len: 1, type: 'num' }];
+      return [{ key: 'dir', label: '方向（0：上；1：下；2：左；3：右）', start: 0, len: 1, type: 'num' }];
+    }
+    if (code === 20) {
+      return [
+        { key: 'radius', label: '半径', start: 0, len: 3, type: 'num' },
+        { key: 'startAngle', label: '起始角度', start: 3, len: 3, type: 'num' },
+        { key: 'radarSpeed', label: '速度', start: 6, len: 3, type: 'num' },
+      ];
+    }
+    if (code === 39) {
+      return [
+        { key: 'radius', label: '半径', start: 0, len: 3, type: 'num' },
+        { key: 'startAngle', label: '起始角度', start: 3, len: 3, type: 'num' },
+        { key: 'count', label: '飞龟个数', start: 6, len: 3, type: 'num' },
+        { key: 'rotation', label: '旋转方向（0：逆时针；1：顺时针）', start: 9, len: 1, type: 'num' },
+      ];
     }
     if (code === 40 || code === 41) {
       return [
-        { key: 'endX', label: '终点 X', start: 0, len: 4, type: 'coord' },
-        { key: 'endY', label: '终点 Y', start: 4, len: 4, type: 'coord' },
-        { key: 'style', label: '样式', start: 8, len: 1, type: 'num' },
+        { key: 'tailX', label: '区域尾部横坐标', start: 0, len: 4, type: 'coord' },
+        { key: 'tailY', label: '区域尾部纵坐标', start: 4, len: 4, type: 'coord' },
+        { key: code === 40 ? 'swimType' : 'flyType', label: code === 40 ? '游鱼类型' : '飞鱼类型', start: 8, len: 1, type: 'num' },
       ];
     }
     if (code === 49) {
@@ -166,38 +182,56 @@ export function extraFields(cat, code) {
     }
   }
   if (cat === 1) {
-    if (code === 42) return [{ key: 'block', label: '模仿方块编号', start: 0, len: 3, type: 'num' }];
+    if (code === 42) return [{ key: 'block', label: '地面序号', start: 0, len: 3, type: 'num' }];
     if (code >= 44 && code <= 46) return [{ key: 'legacyType', label: '旧档类型', start: 0, len: 1, type: 'num' }];
   }
   if (cat === 2) {
     if (code === 23) {
       return [
-        { key: 'speed', label: '卷屏速度（×0.01px）', start: 0, len: 3, type: 'num' },
-        { key: 'orange', label: '橙色', start: 3, len: 1, type: 'num' },
+        { key: 'speed', label: '滚屏速度（单位：0.01像素）', start: 0, len: 3, type: 'num' },
+        { key: 'halfOpen', label: '半开放式强制卷轴（0：普通；1：半开放）', start: 3, len: 1, type: 'num' },
       ];
     }
     if (code === 25) {
       return [
-        { key: 'type', label: '桥类型', start: 0, len: 3, type: 'num' },
-        { key: 'anime', label: '样式', start: 3, len: 3, type: 'num' },
+        { key: 'bridgeType', label: '运输桥类型', start: 0, len: 3, type: 'num' },
+        { key: 'bridgeStyle', label: '运输桥样式', start: 3, len: 3, type: 'num' },
       ];
     }
-    if (code === 26) return [{ key: 'text', label: '信息文本', start: 0, len: Infinity, type: 'text' }];
-    if (code >= 27 && code <= 29) return [{ key: 'color', label: '颜色', start: 0, len: 1, type: 'num' }];
-    if (code === 31) return [{ key: 'ledge', label: '半实心类型', start: 0, len: 1, type: 'num' }];
+    if (code === 26) return [{ key: 'text', label: '信息砖文本内容', start: 0, len: Infinity, type: 'text' }];
+    if (code >= 27 && code <= 29) return [{ key: 'color', label: '颜色（0：红；1：黄；2：绿；3：青；4：蓝；5：紫；6：黑；7：白）', start: 0, len: 1, type: 'num' }];
+    if (code === 31) return [{ key: 'solidType', label: '类型（0：半格实心；1：单向实心；2：浮桥实心）', start: 0, len: 1, type: 'num' }];
     if (code === 32) {
       return [
         { key: 'target', label: '目标高度', start: 0, len: 4, type: 'coord' },
-        { key: 'velocity', label: '速度 0-9', start: 4, len: 1, type: 'num' },
-        { key: 'type', label: '类型', start: 5, len: 1, type: 'num' },
-        { key: 'endX', label: '区域终点 X', start: 6, len: 4, type: 'coord' },
-        { key: 'endY', label: '区域终点 Y', start: 10, len: 4, type: 'coord' },
+        { key: 'velocity', label: '流体速度', start: 4, len: 1, type: 'num' },
+        { key: 'type', label: '类型（0：可复用；1：一次性；2：区域型）', start: 5, len: 1, type: 'num' },
+        { key: 'areaEndX', label: '区域型右下角横坐标', start: 6, len: 4, type: 'coord' },
+        { key: 'areaEndY', label: '区域型右下角纵坐标', start: 10, len: 4, type: 'coord' },
+      ];
+    }
+    if (code === 33) {
+      return [
+        { key: 'bgmChange', label: '是否更改BGM（0：否；1：是）', start: 0, len: 1, type: 'num' },
+        { key: 'bgmId', label: 'BGM编号', start: 1, len: 3, type: 'num' },
+        { key: 'bgpChange', label: '是否更改BGP（0：否；1：是）', start: 4, len: 1, type: 'num' },
+        { key: 'bgpId', label: 'BGP编号', start: 5, len: 2, type: 'num' },
+        { key: 'linked', label: '是否与镜头控制元件/库巴相连（0：否；1：是）', start: 7, len: 1, type: 'num' },
+        { key: 'waterHeight', label: '水位高度（-064为不更改）', start: 8, len: 4, type: 'coord' },
+        { key: 'weatherChange', label: '是否更改Weather（0：否；1：是）', start: 12, len: 1, type: 'num' },
+        { key: 'rainy', label: '天气等级（雨）', start: 13, len: 1, type: 'num' },
+        { key: 'fallingstars', label: '天气等级（流星）', start: 14, len: 1, type: 'num' },
+        { key: 'snowy', label: '天气等级（雪）', start: 15, len: 1, type: 'num' },
+        { key: 'thunder', label: '天气等级（闪电）', start: 16, len: 1, type: 'num' },
+        { key: 'windy', label: '天气等级（风）', start: 17, len: 1, type: 'num' },
+        { key: 'darkness', label: '天气等级（黑暗）', start: 18, len: 1, type: 'num' },
+        { key: 'brightness', label: '天气等级（照明）', start: 19, len: 1, type: 'num' },
       ];
     }
     if (code === 34) {
       return [
-        { key: 'endX', label: '镜头终点 X', start: 0, len: 4, type: 'coord' },
-        { key: 'endY', label: '镜头终点 Y', start: 4, len: 4, type: 'coord' },
+        { key: 'camEndX', label: '区域右下角横坐标', start: 0, len: 4, type: 'coord' },
+        { key: 'camEndY', label: '区域右下角纵坐标', start: 4, len: 4, type: 'coord' },
       ];
     }
   }

@@ -115,6 +115,21 @@ input[type="text"], input[type="number"], select, textarea {
 }
 input[type="number"] { font-family: var(--mono); }
 input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+
+.slider-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.slider-field input[type="range"] { flex: 1 1 auto; min-width: 0; width: auto; padding: 0; margin: 0; }
+.range-value {
+  flex: 0 0 auto;
+  min-width: 2.2em;
+  text-align: right;
+  font: 12px/1 var(--mono);
+  color: var(--text);
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
 
 .mono { font-family: var(--mono); }
 .mobile-only { display: none; }
@@ -395,6 +410,19 @@ aside {
   .brand-text small { display: none; }
 }
 
+/* 桌面端可折叠侧栏（移动端抽屉不受影响） */
+@media (min-width: 861px) {
+  /* 侧栏收起后 display:none 会让画布自动排到第一列，显式固定三列位置 */
+  #left { grid-column: 1; }
+  #stage { grid-column: 2; }
+  #right { grid-column: 3; }
+  body.hide-left main { grid-template-columns: 0 minmax(0, 1fr) 322px; }
+  body.hide-right main { grid-template-columns: 306px minmax(0, 1fr) 0; }
+  body.hide-left.hide-right main { grid-template-columns: 0 minmax(0, 1fr) 0; }
+  body.hide-left #left,
+  body.hide-right #right { display: none; }
+}
+
 @media (max-width: 1180px) {
   main { grid-template-columns: 258px minmax(0, 1fr) 292px; }
   .brand-text { font-size: 13px; }
@@ -402,7 +430,7 @@ aside {
 
 @media (max-width: 860px) {
   .group.mobile-only { display: flex; }
-  #btn-new, #btn-save-plain, #btn-json, #btn-panorama,
+  #btn-save-plain, #btn-json, #btn-panorama, #btn-eraser,
   #btn-undo, #btn-redo, #btn-fit,
   #zoom-label, .chk { display: none; }
   .group.edit-actions { display: none; }

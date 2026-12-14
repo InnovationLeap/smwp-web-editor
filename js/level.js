@@ -30,7 +30,7 @@ export const CAT_LABEL = {
   1: '景物',
   2: '标记',
   3: '奖励',
-  4: '管道',
+  4: '通道连接',
   6: '生成器',
 };
 
@@ -546,12 +546,14 @@ export function validateLevel(level) {
     } else if (it.x > Math.max(w, 32) || it.y > Math.max(h, 32)) {
       warns.push({ key: 'check.outOfBounds', vars: { cat: it.cat, code: padCode(it.cat, it.code), x: it.x, y: it.y } });
     }
-    const key = `${it.cat}:${it.code}:${it.x}:${it.y}`;
+    // 同点位但参数不同（如多个探照灯 020 共用圆心、不同半径/角度/速度）是合法的，
+    // 只有完整物件（含 extra 参数串）完全一致时才视为重复重叠。
+    const key = `${it.cat}|${it.code}|${it.x}|${it.y}|${it.extra || ''}`;
     occupied.set(key, (occupied.get(key) || 0) + 1);
   }
   for (const [key, count] of occupied) {
     if (count > 1) {
-      const [cat, code, x, y] = key.split(':');
+      const [cat, code, x, y] = key.split('|');
       warns.push({ key: 'check.overlap', vars: { cat: Number(cat), code: padCode(Number(cat), code), x, y, n: count } });
     }
   }
@@ -584,7 +586,7 @@ const CHECK_I18N = {
     'check.outOfBounds': '{catLabel} {code} 在关卡范围外 ({x},{y})',
     'check.overlap': '{catLabel} {code} 在 ({x},{y}) 重叠 {n} 个',
     'check.noStart': '缺少起始点（标记 219）',
-    'check.noExit': '缺少终点（标记 217）',
+    'check.noExit': '缺少通关器（标记 217）',
     'check.gridInfo': '网格 {cw} x {ch} 格（{w} x {h} px）',
     'check.countCat': '{catLabel}：{n}',
     'check.blockTotal': '地形方块总数：{n}',
@@ -605,7 +607,7 @@ const CHECK_I18N = {
     'check.outOfBounds': '{catLabel} {code} is outside the level ({x},{y})',
     'check.overlap': '{catLabel} {code} overlaps {n} times at ({x},{y})',
     'check.noStart': 'Missing start point (mark 219)',
-    'check.noExit': 'Missing exit (mark 217)',
+    'check.noExit': 'Missing level end (mark 217)',
     'check.gridInfo': 'Grid {cw} x {ch} cells ({w} x {h} px)',
     'check.countCat': '{catLabel}: {n}',
     'check.blockTotal': 'Terrain blocks: {n}',
@@ -617,8 +619,8 @@ const CHECK_I18N = {
 };
 
 const CAT_I18N = {
-  zh: { 0: '敌人', 1: '景物', 2: '标记', 3: '奖励', 4: '管道', 6: '生成器' },
-  en: { 0: 'Enemies', 1: 'Scenery', 2: 'Marks', 3: 'Items', 4: 'Pipes', 6: 'Generators' },
+  zh: { 0: '敌人', 1: '景物', 2: '标记', 3: '奖励', 4: '通道连接', 6: '生成器' },
+  en: { 0: 'Enemies', 1: 'Scenery', 2: 'Marks', 3: 'Items', 4: 'Pipe connections', 6: 'Generators' },
 };
 
 /** {key, vars} -> 本地化文本；也接受直接传入字符串 */

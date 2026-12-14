@@ -1,0 +1,59 @@
+# AGENTS.md — SMWP Web Editor
+
+## 项目概览
+
+- 纯静态 Web 编辑器：直接读写 Super Mario Worker Project 关卡（`.smwl` / `.mfl` / `.smwlx`），无构建步骤、无第三方依赖；`index.html` + ES Module。
+- 主要文件：`js/app.js`（界面 / 画布 / 交互 / 导出）、`js/level.js`（格式解析、序列化、gzip、体检）、`js/items.js`（图标、坐标补正、行内参数）、`js/i18n.js`（中英文案）、`js/manifest.js`（生成文件，勿手改）、`css/app.css`、`assets/`（素材）、`source/`（GM82 源数据副本）、`tools/`、`test/`。
+- 原版行为基准（**只读，不得修改**）：`../smwp_gm82/Super-Mario-Worker-Project-GM82/`（GameMaker 8.2 工程，v1.8.0-beta.3，`global.version=1715`）。关卡格式、坐标补正、编辑器行为均以它为准。
+- 与 GM8 编辑器的功能差距、待办与对齐修正，统一登记在 [`MAINTENANCE.md`](MAINTENANCE.md)。**开工前先读它。**
+
+## 维护文档规则（强制）
+
+**每做完一个功能，必须删除 `MAINTENANCE.md` 中已做完的内容。**
+
+- **完成一个条目**（未实现或部分实现）：删除 `MAINTENANCE.md` 中该条目（含子项），并同步更新第 0 节统计与第 2 节功能域表（`未实现/部分实现 -1`、`已实现 +1`，总数不变），在提交信息里写明关闭的条目编号（如 `关闭 EDIT-07`）。
+- **只完成一部分**：把条目改写为剩余缺口，或在条目内拆出未完成子项；更新状态与统计（未实现→部分实现时 `未实现 -1`、`部分实现 +1`），**不要删除**。
+- **修完对齐修正项（FIX）**：删除该条，`FIX 计数 -1`。
+- **决定不做**：把条目从第 4/5 节移到第 7 节「不适用 / 平台遗留 / 非编辑器」并写明理由，同步更新统计。
+- 编号一经分配不复用、不重排；删除后编号留空。
+- 不允许把已完成条目留在待办里，也不允许只改状态不更新统计。
+- 统计口径、条目证据与验收标准都在 `MAINTENANCE.md`；条目里的行号是 2026-12-14 盘点快照的，后续按函数名/关键词检索定位。
+
+## 完成定义（DoD）
+
+一个功能/修正项只有在满足以下条件后才算完成，才能从 `MAINTENANCE.md` 删除：
+
+1. 条目「验收」全部满足；GM8 有明确行为时按其行为对齐（GM8 明显 bug/怪癖可修复，但需在提交说明与文档中注明）。
+2. `node --test test/roundtrip.test.mjs` 通过；`node tools/smwl.mjs roundtrip .` 无 mismatch。涉及新逻辑的补自动化测试。
+3. 界面可操作，文案中英齐全（`js/i18n.js`）；用户可见行为变化同步更新 `README.md`（功能 / 操作 / 已知限制）。
+4. 改动未破坏未修改内容的字节级回写（round-trip）；保存/打开仍能正确读写规范关卡。
+5. 已从 `MAINTENANCE.md` 删除对应条目并更新统计。
+
+## 开发与验证
+
+- 无构建：改完用静态服务器 + 浏览器验证：
+  ```bash
+  python -m http.server 8765 --bind 127.0.0.1
+  # 打开 http://127.0.0.1:8765/index.html
+  ```
+  ES Module 必须经 HTTP，不能 `file://`。
+- 测试与无头工具：
+  ```bash
+  node --test test/roundtrip.test.mjs
+  node tools/smwl.mjs roundtrip .
+  node tools/smwl.mjs check test/fixtures/*.smwl
+  ```
+- **字节级保守**：未修改的头部、地形行、物件行、尾部设置行应原样回写；只有 dirty 项重新编码。改动格式/序列化逻辑必须跑 roundtrip 测试；不要新增会扩大「非规范文本被规范化」范围的改动（已知边界见 `MAINTENANCE.md` FIX-11）。
+- 格式与坐标补正以 GM82 源码为准（`Load_Script_*` / `Save_Script_*` / `o_ed*.gml`）；`js/items.js` 的 `OFFSETS` 与 `extraFields` 的 start/len 必须能从源码逐位对上。
+- 素材/清单：改动 `assets/` 或 `source/` 后运行 `python tools/build_manifest.py` 重新生成 `js/manifest.js`；并同步 `index.html` 里 css / manifest / app 三处 `?v=` 缓存串（可递增日期字母），否则浏览器会沿用旧清单。
+- 文案：界面文案一律走 `t('key')`，HTML 用 `data-i18n`；新增文案中文、英文都要补（`js/i18n.js`）。关卡体检消息也按语言格式化。
+- 用户可见能力变化要同步更新 `README.md` 的「功能 / 已知限制 / 格式实现对照」。
+- 编辑器交互难以无头验证时：至少做静态检查 + 现有测试，并在交付说明里写清未验证项；能补自动化测试就补。
+- 不要提交调试/临时产物；分析草稿、`.gap-analysis/` 等不入库。
+
+## 当前状态与已知限制
+
+- 功能清单与已知限制见 `README.md`。
+- 对 GM8 编辑器的剩余差距见 `MAINTENANCE.md`（**唯一待办清单**；统计数字以该文件第 0 节为准）。
+- 盘点快照：2026-12-14 20:54 +08:00，HEAD `2ee632a` + 未提交 WIP。磁盘上若出现新的未提交实现，以 `MAINTENANCE.md` 的实际内容为准并同步删除已完成项。
+- 并行协作时：一个写入者负责一个文件/范围；修改 `MAINTENANCE.md` 前先同步，避免并发删除冲突。

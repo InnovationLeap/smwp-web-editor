@@ -34,7 +34,7 @@ BANKS = [
     "s_checkpoint", "s_sealroof", "s_scrollcenter", "s_onlyyou",
     "s_platforms", "s_platformlabels", "s_pointblock5", "s_pointblock6",
     "s_yinyang", "s_ice", "s_ledge", "s_waterchanger", "s_waterbegin",
-    "s_waterend", "s_bgmchange", "s_weathericon", "s_tankwheel",
+    "s_waterend", "s_camerabegin", "s_cameraend", "s_bgmchange", "s_weathericon", "s_tankwheel",
     "s_flamegun", "s_flameguncycleb",
 ]
 
@@ -222,17 +222,6 @@ def main():
     bg_table, bg_sizes = parse_backgrounds()
 
     names = parse_agents_names()
-    # 常用标记/奖励的补充名（AGENTS 表未覆盖或代码不同）
-    names.update({
-        "217": "通关器", "219": "起始点", "220": "中途点", "223": "强制卷轴",
-        "225": "运输桥", "226": "信息砖", "227": "开关砖", "228": "阴阳砖（阴）",
-        "229": "阴阳砖（阳）", "230": "冰块", "231": "特殊实心块",
-        "232": "流体控制", "233": "场景控制", "234": "镜头控制",
-        "242": "模仿者", "301": "火力花", "302": "甜菜", "303": "绿果",
-        "304": "无敌星", "305": "绿蘑菇", "306": "毒蘑菇", "313": "问号砖",
-        "314": "隐藏砖", "315": "砖头", "316": "金砖", "317": "金砖",
-        "318": "金币", "326": "浣熊叶",
-    })
 
     manifest = {
         "generatedFrom": "scripts/blocks_palette_data.gml + scripts/background_table_init.gml + sprites/*/sprite.txt + names.md",

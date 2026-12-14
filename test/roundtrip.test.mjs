@@ -97,9 +97,16 @@ test('物件坐标补正与参数读写', () => {
   // 跳乌龟高度
   assert.equal(writeExtra(0, 35, { jumph: 96 }, ''), '096');
   assert.deepEqual(readExtra(0, 35, '096'), { jumph: 96 });
-  // 强制卷轴速度 + 颜色
-  assert.equal(writeExtra(2, 23, { speed: 250, orange: 1 }, ''), '2501');
-  assert.deepEqual(readExtra(2, 23, '2501'), { speed: 250, orange: 1 });
+  // 强制卷轴元件：滚屏速度 + 半开放式
+  assert.equal(writeExtra(2, 23, { speed: 250, halfOpen: 1 }, ''), '2501');
+  assert.deepEqual(readExtra(2, 23, '2501'), { speed: 250, halfOpen: 1 });
+  // 镜头控制元件：区域右下角坐标
+  assert.deepEqual(readExtra(2, 34, '31680960'), { camEndX: 3168, camEndY: 960 });
+  // 场景控制元件：BGM/BGP/水位/天气
+  assert.deepEqual(readExtra(2, 33, '10000000006400000000'), {
+    bgmChange: 1, bgmId: 0, bgpChange: 0, bgpId: 0, linked: 0, waterHeight: 64,
+    weatherChange: 0, rainy: 0, fallingstars: 0, snowy: 0, thunder: 0, windy: 0, darkness: 0, brightness: 0,
+  });
 });
 
 test('关卡体检能发现缺起始点', async () => {
@@ -108,6 +115,22 @@ test('关卡体检能发现缺起始点', async () => {
   const level = Level.parse(text, file);
   const result = validateLevel(level);
   assert.ok(result.warns.some((m) => m.key === 'check.noStart' || m.key === 'check.noExit'));
+});
+
+test('同点位但参数不同的物件不算重复重叠', () => {
+  const lv = new Level();
+  lv.header.width = 640;
+  lv.header.height = 480;
+  lv.grid = [[]];
+  lv.gridWidth = 0;
+  lv.gridHeight = 1;
+  const mk = (extra) => ({ cat: 0, code: 20, x: 100, y: 100, extra });
+  lv.items = [mk('032090001'), mk('064090001')];
+  assert.ok(!validateLevel(lv).warns.some((w) => w.key === 'check.overlap'));
+  lv.items.push(mk('032090001'));
+  const overlap = validateLevel(lv).warns.find((w) => w.key === 'check.overlap');
+  assert.ok(overlap);
+  assert.equal(overlap.vars.n, 2);
 });
 
 test('gzip 写回可直接再读', async () => {

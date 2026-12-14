@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261214j">
+<link rel="stylesheet" href="css/app.css?v=20261214w">
 </head>
 <body>
 <header id="topbar">
@@ -20,7 +20,7 @@
     </button>
     <button id="btn-open" class="primary" data-i18n-title="btn.open" data-i18n-aria="btn.open">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-      <span data-i18n="btn.open">打开关卡…</span>
+      <span data-i18n="btn.open">打开</span>
     </button>
     <input id="file-input" type="file" accept=".smwl,.mfl,.smwlx,.txt" hidden>
     <button id="btn-save" data-i18n-title="btn.save" data-i18n-aria="btn.save">
@@ -57,8 +57,12 @@
     <span id="zoom-label" class="mono">100%</span>
     <label class="chk"><input type="checkbox" id="chk-grid" checked><span data-i18n="btn.grid">网格</span></label>
     <label class="chk"><input type="checkbox" id="chk-icons" checked><span data-i18n="btn.icons">图标</span></label>
+    <button id="btn-eraser" class="eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 21-4-4a2 2 0 0 1 0-2.8L14 3a2 2 0 0 1 2.8 0l4.2 4.2a2 2 0 0 1 0 2.8L10 21z"/><path d="m10.5 6.5 7 7"/><path d="M7 21h14"/></svg>
+      <span data-i18n="btn.eraser">橡皮擦</span>
+    </button>
   </div>
-  <div class="group mobile-only">
+  <div class="group">
     <button id="btn-palette" data-i18n-title="btn.palette" data-i18n-aria="btn.palette">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 0-4h-1a2 2 0 0 1 0-4h5a3 3 0 0 0 3-3 7 7 0 0 0-8-7z"/><circle cx="8" cy="9" r="1"/><circle cx="12" cy="6.5" r="1"/><circle cx="16" cy="9" r="1"/></svg>
       <span data-i18n="btn.palette">图库</span>
@@ -67,10 +71,6 @@
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="7" cy="17" r="2"/></svg>
       <span data-i18n="btn.props">属性</span>
     </button>
-  </div>
-  <div class="group ui-actions">
-    <button id="btn-theme" class="icon-btn" data-i18n-title="btn.theme.light" aria-label="theme">☀</button>
-    <button id="btn-lang" class="lang-btn" data-i18n="btn.lang">EN</button>
   </div>
   <div id="status" class="mono" data-i18n="status.noLevel">未打开关卡</div>
 </header>
@@ -96,6 +96,9 @@
     <div id="hint" class="hint" data-i18n="hint.open">打开一个 .smwl 关卡开始编辑</div>
     <div id="drop" class="drop" data-i18n="drop.hint">松开以读取关卡文件</div>
     <div id="stage-tools" class="stage-tools">
+      <button id="m-eraser" class="icon-btn eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 21-4-4a2 2 0 0 1 0-2.8L14 3a2 2 0 0 1 2.8 0l4.2 4.2a2 2 0 0 1 0 2.8L10 21z"/><path d="m10.5 6.5 7 7"/><path d="M7 21h14"/></svg>
+      </button>
       <button id="m-undo" class="icon-btn" data-i18n-title="btn.undo" data-i18n-aria="btn.undo">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 6 6v1"/></svg>
       </button>
@@ -119,16 +122,18 @@
       <button data-pane="level" class="active" data-i18n="tab.level">关卡</button>
       <button data-pane="item" data-i18n="tab.item">物件</button>
       <button data-pane="check" data-i18n="tab.check">检查</button>
+      <button data-pane="editor" data-i18n="tab.editor">编辑器设置</button>
     </nav>
     <div id="pane-level" class="pane active"></div>
     <div id="pane-item" class="pane"></div>
     <div id="pane-check" class="pane"></div>
+    <div id="pane-editor" class="pane"></div>
   </aside>
 </main>
 
 <div id="backdrop" class="backdrop"></div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261214j"></script>
-<script type="module" src="js/app.js?v=20261214j"></script>
+<script src="js/manifest.js?v=20261214w"></script>
+<script type="module" src="js/app.js?v=20261214w"></script>
 </body>
 </html>
