@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import {
   Level, decodeCoord, encodeCoord, decodeBlockPair, encodeBlock,
   decodeLevelFile, encodeLevelFile, validateLevel, CURRENT_VERSION,
@@ -140,4 +141,18 @@ test('gzip 写回可直接再读', async () => {
   const back = await decodeLevelFile(gz, 'x.smwl');
   assert.equal(back.gzipped, true);
   assert.equal(back.text, text);
+});
+
+test('全景图特殊素材清单包含 GM82 精灵库', () => {
+  const src = fs.readFileSync(path.join(HERE, '..', 'js', 'manifest.js'), 'utf8');
+  const sandbox = { window: {} };
+  vm.runInNewContext(src, sandbox);
+  const banks = sandbox.window.SMWP_MANIFEST.banks;
+  const required = [
+    's_roto', 's_troopagoldfly', 's_fishlabel', 's_swimfishbegin', 's_swimfishend',
+    's_flyfishbegin', 's_flyfishend', 's_spike', 's_mfc', 's_troopashell', 's_trooparedshell',
+    's_troopablueshell', 's_troopashellgold', 's_buzzyshell', 's_spinyshell',
+    's_enemiesblock2', 's_enemiesblock3', 's_platforms', 's_platformlabels',
+  ];
+  for (const bank of required) assert.ok(banks[bank] && banks[bank].frames > 0, `缺少 ${bank}`);
 });

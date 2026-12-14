@@ -51,6 +51,8 @@ const state = {
   pixelCanvas: true,
   showCode: false,
   showBackground: true,
+  panoramaSolid: false,
+  panoramaAutoscroll: false,
   exportMode: false,
   undo: [],
   redo: [],
@@ -123,6 +125,8 @@ function toggleTheme() {
 
 const PIXEL_CANVAS_KEY = 'smwp.pixelCanvas';
 const DRAW_BG_KEY = 'smwp.showBackground';
+const PANO_SOLID_KEY = 'smwp.panoramaSolid';
+const PANO_AUTOSCROLL_KEY = 'smwp.panoramaAutoscroll';
 
 function initRenderPrefs() {
   try {
@@ -130,7 +134,18 @@ function initRenderPrefs() {
     if (v != null) state.pixelCanvas = v === '1';
     const b = localStorage.getItem(DRAW_BG_KEY);
     if (b != null) state.showBackground = b !== '0';
+    state.panoramaSolid = localStorage.getItem(PANO_SOLID_KEY) === '1';
+    state.panoramaAutoscroll = localStorage.getItem(PANO_AUTOSCROLL_KEY) === '1';
   } catch { /* ignore */ }
+}
+
+function setPanoramaOption(key, on) {
+  const id = key === 'solid' ? 'ed-pano-solid' : 'ed-pano-autoscroll';
+  if (key === 'solid') state.panoramaSolid = !!on;
+  else if (key === 'autoscroll') state.panoramaAutoscroll = !!on;
+  try { localStorage.setItem(key === 'solid' ? PANO_SOLID_KEY : PANO_AUTOSCROLL_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+  const box = $(`#${id}`);
+  if (box) box.checked = !!on;
 }
 
 function setDrawBackground(on) {
@@ -503,6 +518,488 @@ function downloadBlob(name, blob) {
   setTimeout(() => URL.revokeObjectURL(url), 6000);
 }
 
+/* ------------------------------------------------------------------ */
+/* 全景图渲染（绘制顺序与特殊物件参考在线 MW 全图生成器；素材全部来自 GM82 项目） */
+/* ------------------------------------------------------------------ */
+
+const PANORAMA_BG_COLOR = '#c1c1c1';
+
+function panoNum(s, start = 0, len = 1) {
+  return Number(String(s || '').substr(start, len)) || 0;
+}
+
+function panoClamp(v, min, max) {
+  return Math.max(min, Math.min(max, Number(v) || 0));
+}
+
+/** 按当前 ctx 缩放画一张带 origin 的精灵（世界坐标）；x,y 是 GM 的 draw_sprite 落点 */
+function drawPanoSprite(bank, frame, x, y, opts = {}) {
+  const img = getImage(bank, frame);
+  if (!img || !img.ok) return false;
+  const [ox, oy] = BANK_ORIGIN(bank);
+  const { alpha = 1, angle = 0, flipX = false, scaleX = 1, scaleY = 1 } = opts;
+  const prev = ctx.globalAlpha;
+  if (alpha !== 1) ctx.globalAlpha = prev * alpha;
+  if (!angle && !flipX && scaleX === 1 && scaleY === 1) {
+    ctx.drawImage(img, x - ox, y - oy);
+  } else {
+    ctx.save();
+    ctx.translate(x, y);
+    if (angle) ctx.rotate(angle);
+    ctx.scale(flipX ? -scaleX : scaleX, scaleY);
+    ctx.drawImage(img, -ox, -oy);
+    ctx.restore();
+  }
+  ctx.globalAlpha = prev;
+  return true;
+}
+
+function shellSprite(type) {
+  switch (type) {
+    case 0: return ['s_troopashell', 0];
+    case 1: return ['s_troopashell', 1];
+    case 2: return ['s_trooparedshell', 0];
+    case 3: return ['s_trooparedshell', 1];
+    case 4: return ['s_troopablueshell', 0];
+    case 5: return ['s_troopablueshell', 3];
+    case 6: return ['s_troopashellgold', 0];
+    case 7: return ['s_troopashellgold', 1];
+    case 8: return ['s_buzzyshell', 0];
+    case 9: return ['s_buzzyshell', 1];
+    case 10: return ['s_spinyshell', 0];
+    case 11: return ['s_spinyshell', 1];
+    default: return ['s_troopashell', 0];
+  }
+}
+
+function drawPanoPlatform(x, y, type, style) {
+  drawPanoSprite('s_platforms', panoClamp(style, 0, 18), x, y);
+  drawPanoSprite('s_platformlabels', panoClamp(type, 0, 5), x, y);
+}
+
+function drawPanoScenery(item) {
+  const code = sceneryDisplayCode(item);
+  if (code >= 44 && code <= 46) {
+    // 坦克轮子（旧档景物 44 + 类型）在 GM82 编辑器里用 s_tankwheel，原点 16,32
+    drawPanoSprite('s_tankwheel', (code - 44) * 3, item.x + 16, item.y + 32);
+    return;
+  }
+  drawPanoSprite('s_sceneriesbank', Math.max(0, code - 1), item.x, item.y);
+}
+
+function drawPanoImitator(item) {
+  const blockId = Number((item.extra || '').slice(0, 3)) || 0;
+  const info = MANIFEST.blockCells[String(blockId)];
+  const sheet = getImage('s_blocks_sheet', 0);
+  if (!info || !sheet || !sheet.ok) return;
+  ctx.drawImage(sheet, info.x, info.y, 32, 32, item.x, item.y, 32, 32);
+}
+
+function drawPanoEnemyNormal(item) {
+  const [ex, ey] = toEditor(0, item.code, item.x, item.y);
+  let drawY = ey + 32;
+  // GM82 编辑器对倒向食人花（7/9/45/47）的精灵下移
+  if (item.code === 7) drawY += 18;
+  else if (item.code === 9 || item.code === 45 || item.code === 47) drawY += 19;
+  drawPanoSprite('s_enemiesbank', Math.max(0, item.code - 1), ex + 16, drawY);
+}
+
+function drawPanoFishRegion(code, x, y, tailX, tailY, type) {
+  const beginBank = code === 40 ? 's_swimfishbegin' : 's_flyfishbegin';
+  const endBank = code === 40 ? 's_swimfishend' : 's_flyfishend';
+  if (tailY < y) tailY = y;
+  if (tailX >= x) {
+    drawPanoSprite(beginBank, type, x, y);
+    drawPanoSprite(endBank, type, tailX, tailY);
+  } else {
+    drawPanoSprite(beginBank, type, x + 31, y, { flipX: true });
+    drawPanoSprite(endBank, type, tailX + 31, tailY, { flipX: true });
+  }
+  const rx1 = Math.min(x, tailX);
+  const rx2 = Math.max(x, tailX) + 31;
+  ctx.save();
+  ctx.lineWidth = 1;
+  if (type < 2) ctx.strokeStyle = 'rgb(173,16,0)';
+  else ctx.strokeStyle = code === 40 ? 'rgb(40,173,0)' : 'rgb(0,85,173)';
+  ctx.strokeRect(rx1, y, rx2 - rx1, tailY + 31 - y);
+  ctx.restore();
+  const labelFrame = code === 40 ? type : type + 3;
+  drawPanoSprite('s_fishlabel', labelFrame, rx1, y - 16);
+}
+
+function drawPanoEnemy(item) {
+  const ex = item.extra || '';
+  const x = item.x;
+  const y = item.y;
+  const code = item.code;
+  if (code === 49) {
+    const dir = panoClamp(panoNum(ex, 0), 0, 3);
+    const cycle = panoNum(ex, 1) ? 1 : 0;
+    drawPanoSprite(cycle ? 's_flameguncycleb' : 's_flamegun', dir, x, y);
+    return;
+  }
+  if (code === 17 || code === 22 || code === 37) {
+    const dir = panoClamp(panoNum(ex, 0), 0, 3);
+    if (code === 17) {
+      const bank = ['s_groundpiranhaup', 's_groundpiranhadown', 's_groundpiranhaleft', 's_groundpiranharight'][dir];
+      drawPanoSprite(bank, 2, x + 16, y + 16);
+    } else if (code === 22) {
+      drawPanoSprite(['s_spike', 's_spike2', 's_spike3', 's_spike4'][dir], 0, x, y);
+    } else {
+      drawPanoSprite(['s_mfc', 's_mfc2', 's_mfc3', 's_mfc4'][dir], 0, x, y);
+    }
+    return;
+  }
+  if (code === 20) {
+    // 探照灯：核心 + 白色轨道圆 + 当前角度上的旋转球（s_roto）
+    drawPanoSprite('s_enemiesbank', 19, x + 16, y + 32);
+    const rad = panoNum(ex, 0, 3);
+    const angle = panoNum(ex, 3, 3);
+    const cx = x + 16;
+    const cy = y + 16;
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    const a = (angle / 360) * Math.PI * 2;
+    drawPanoSprite('s_roto', 0, cx + rad * Math.cos(a), cy - rad * Math.sin(a));
+    return;
+  }
+  if (code === 39) {
+    // 金飞龟：核心 + 轨道圆 + 多个 s_troopagoldfly 精灵
+    drawPanoSprite('s_enemiesbank', 38, x + 16, y + 32);
+    const rad = panoNum(ex, 0, 3);
+    const angle = panoNum(ex, 3, 3);
+    const count = Math.max(1, panoNum(ex, 6, 3));
+    const cx = x + 16;
+    const cy = y + 16;
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    const base = (angle / 360) * Math.PI * 2;
+    for (let i = 0; i < count; i++) {
+      const a = base + (Math.PI * 2 * i) / count;
+      drawPanoSprite('s_troopagoldfly', 1, cx + rad * Math.cos(a), cy - rad * Math.sin(a));
+    }
+    return;
+  }
+  if (code === 40 || code === 41) {
+    const tailX = decodeCoord(ex.slice(0, 4));
+    const tailY = decodeCoord(ex.slice(4, 8));
+    const type = panoClamp(panoNum(ex, 8), 0, 2);
+    drawPanoFishRegion(code, x, y, tailX, tailY, type);
+    return;
+  }
+  if (code === 43) {
+    const type = parseInt(ex, 10) || 0;
+    const [bank, frame] = shellSprite(type);
+    drawPanoSprite(bank, frame, x + 16, y + 16);
+    return;
+  }
+  if (code === 35) {
+    drawPanoEnemyNormal(item);
+    const jumph = panoNum(ex, 0, 3);
+    if (jumph > 0) {
+      const [exx, eyy] = toEditor(0, code, x, y);
+      ctx.save();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(exx + 16, eyy);
+      ctx.lineTo(exx + 16, eyy - jumph);
+      ctx.stroke();
+      ctx.restore();
+      drawPanoSprite('s_enemiesbank', 34, exx + 16, eyy - jumph + 32, { alpha: 0.5 });
+    }
+    return;
+  }
+  drawPanoEnemyNormal(item);
+}
+
+function drawPanoFluidControl(item, lv) {
+  const ex = item.extra || '';
+  const x = item.x;
+  const y = item.y;
+  const target = decodeCoord(ex.slice(0, 4));
+  const velocity = panoNum(ex, 4);
+  const type = panoNum(ex, 5);
+  const endX = decodeCoord(ex.slice(6, 10));
+  const endY = decodeCoord(ex.slice(10, 14));
+  const lava = lv.getSetting('lava', 0) ? 1 : 0;
+  if (type < 2) {
+    drawPanoSprite('s_waterchanger', type + 2 * lava, x, y);
+  } else {
+    drawPanoSprite('s_waterbegin', 0, x, y);
+    if (endX > x && endY > y) {
+      drawPanoSprite('s_waterend', 0, endX - 32, endY - 32);
+      ctx.save();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgb(64,64,255)';
+      ctx.strokeRect(x, y, endX - x, endY - y);
+      ctx.restore();
+    }
+  }
+  // 参考全图工具会在流体控制元件旁标注 目标高度,速度
+  ctx.save();
+  ctx.font = 'bold 14px sans-serif';
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = 'rgb(64,64,255)';
+  ctx.strokeText(`${target}, ${velocity}`, x, y);
+  ctx.fillText(`${target}, ${velocity}`, x, y);
+  ctx.restore();
+}
+
+function drawPanoMarker(item, lv) {
+  const ex = item.extra || '';
+  const x = item.x;
+  const y = item.y;
+  const code = item.code;
+  if (code >= 1 && code <= 16) {
+    // 旧存档里的平台标记：style = code / 6，type = code % 6
+    drawPanoPlatform(x, y, code % 6, Math.floor(code / 6));
+    return;
+  }
+  switch (code) {
+    case 21: drawPanoPlatform(x, y, 5, 2); break;
+    case 17: drawPanoSprite('s_markersbank2', 0, x + 32, y + 32); break;
+    case 18: if (state.panoramaSolid) drawPanoSprite('s_markersbank3', 0, x, y); break;
+    case 19: drawPanoSprite('s_markersbank4', 0, x - 16, y - 32); break;
+    case 20: drawPanoSprite('s_checkpoint', 0, x, y); break;
+    case 22: if (state.panoramaSolid) drawPanoSprite('s_sealroof', 0, x, y); break;
+    case 23: break; // 强制卷轴元件由 drawPanoAutoscroll 统一处理（带编号/连线/视口框）
+    case 24: drawPanoSprite('s_onlyyou', 0, x, y); break;
+    case 25: {
+      const type = panoNum(ex, 0, 3);
+      const style = panoNum(ex, 3, 3);
+      drawPanoPlatform(x, y, type, style);
+      break;
+    }
+    case 26: drawPanoSprite('s_pointblock5', 0, x, y); break;
+    case 27: drawPanoSprite('s_pointblock6', panoClamp(panoNum(ex, 0), 0, 7), x, y); break;
+    case 28: drawPanoSprite('s_yinyang', 2 * panoClamp(panoNum(ex, 0), 0, 7) + 1, x, y); break;
+    case 29: drawPanoSprite('s_yinyang', 2 * panoClamp(panoNum(ex, 0), 0, 7), x, y); break;
+    case 30: drawPanoSprite('s_ice', 0, x, y); break;
+    case 31: if (state.panoramaSolid) drawPanoSprite('s_ledge', panoClamp(panoNum(ex, 0), 0, 2), x, y); break;
+    case 32: drawPanoFluidControl(item, lv); break;
+    case 33: break; // 场景控制元件在全图里没有可见图形（参考工具同样忽略）
+    case 34: {
+      const endX = decodeCoord(ex.slice(0, 4));
+      const endY = decodeCoord(ex.slice(4, 8));
+      if (endX > x && endY > y) {
+        ctx.save();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgb(224,224,224)';
+        ctx.strokeRect(x, y, endX - x, endY - y);
+        ctx.restore();
+      }
+      break;
+    }
+    default: break;
+  }
+}
+
+function drawPanoAutoscroll(lv) {
+  if (!state.panoramaAutoscroll) return;
+  let scrollIdx = 0;
+  let last = null;
+  for (const item of lv.items) {
+    if (item.cat !== 2 || item.code !== 23) continue;
+    const ex = item.extra || '';
+    const x = item.x;
+    const y = item.y;
+    const speed = panoNum(ex, 0, 3);
+    const frame = panoClamp(panoNum(ex, 3), 0, 1);
+    if (last) {
+      ctx.save();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(last.x + 16, last.y + 16);
+      ctx.lineTo(x + 16, y + 16);
+      ctx.stroke();
+      ctx.restore();
+    }
+    drawPanoSprite('s_scrollcenter', frame, x, y);
+    ctx.save();
+    ctx.font = 'bold 14px sans-serif';
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'green';
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'right';
+    ctx.strokeText(String(speed / 100), x + 32, y + 32);
+    ctx.fillText(String(speed / 100), x + 32, y + 32);
+    ctx.textAlign = 'left';
+    ctx.strokeText(String(scrollIdx), x, y + 13);
+    ctx.fillText(String(scrollIdx), x, y + 13);
+    ctx.strokeRect(x - 304, y - 224, 640, 480);
+    ctx.restore();
+    scrollIdx++;
+    last = { x, y };
+  }
+}
+
+function drawPanoPassages(lv) {
+  const passPos = new Map();
+  const exitPos = new Map();
+  let passCount = 0;
+  for (const item of lv.items) {
+    if (item.cat !== 4) continue;
+    const x = item.x;
+    const y = item.y;
+    const cy = item.dirIn === 1 ? y - 32 : y;
+    const entranceKey = `${x},${cy}`;
+    const en = (passPos.get(entranceKey) || 0) + 1;
+    passPos.set(entranceKey, en);
+    drawPanoSprite('s_enemiesblock2', 0, x, cy);
+    ctx.save();
+    ctx.font = 'bold 14px sans-serif';
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillStyle = 'rgb(0,0,255)';
+    ctx.textAlign = 'left';
+    ctx.strokeText(String(passCount), x, cy + 16 * en);
+    ctx.fillText(String(passCount), x, cy + 16 * en);
+    ctx.restore();
+
+    const exitKey = `${item.exitX},${item.exitY}`;
+    const xn = (exitPos.get(exitKey) || 0) + 1;
+    exitPos.set(exitKey, xn);
+    drawPanoSprite('s_enemiesblock3', 0, item.exitX, item.exitY);
+    ctx.save();
+    ctx.font = 'bold 14px sans-serif';
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillStyle = 'rgb(255,0,0)';
+    ctx.textAlign = 'right';
+    ctx.strokeText(String(passCount), item.exitX + 64, item.exitY + 80 - 16 * xn);
+    ctx.fillText(String(passCount), item.exitX + 64, item.exitY + 80 - 16 * xn);
+    ctx.restore();
+    passCount++;
+  }
+}
+
+function drawPanoramaLevel(lv) {
+  // 1) 模仿者（方块大表）与景物在主要方块下层
+  for (const item of lv.items) if (item.cat === 1 && item.code === 42) drawPanoImitator(item);
+  for (const item of lv.items) if (item.cat === 1 && item.code !== 42) drawPanoScenery(item);
+  // 2) 主要方块
+  drawTerrain(lv, 0, 0, lv.width, lv.height);
+  // 3) 奖励
+  for (const item of lv.items) {
+    if (item.cat === 3) drawPanoSprite('s_edbonusbank', Math.max(0, item.code - 1), item.x, item.y);
+  }
+  // 4) 敌人（含特殊敌人）
+  for (const item of lv.items) if (item.cat === 0) drawPanoEnemy(item);
+  // 5) 实心/封顶/特殊实心（可选）
+  if (state.panoramaSolid) {
+    for (const item of lv.items) {
+      if (item.cat === 2 && (item.code === 18 || item.code === 22 || item.code === 31)) drawPanoMarker(item, lv);
+    }
+  }
+  // 6) 其余标记
+  for (const item of lv.items) {
+    if (item.cat !== 2) continue;
+    if (item.code === 18 || item.code === 22 || item.code === 31) continue;
+    drawPanoMarker(item, lv);
+  }
+  drawPanoAutoscroll(lv);
+  // 7) 通道连接
+  drawPanoPassages(lv);
+  // 8) 生成器等没有专用图标的物件仍用占位图标，避免漏画
+  for (const item of lv.items) {
+    if (item.cat !== 6) continue;
+    const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+    if (!drawObjectIcon(item, ex, ey)) drawPlaceholder(item, ex, ey, 1);
+  }
+}
+
+/** 收集全景图会用到的所有精灵帧（按需，避免预载整个素材库） */
+function collectPanoramaImages(lv, add) {
+  add('s_blocks_sheet', 0);
+  for (const item of lv.items) {
+    const { cat, code } = item;
+    const ex = item.extra || '';
+    if (cat === 1) {
+      if (code === 42) add('s_blocks_sheet', 0);
+      else if (code >= 44 && code <= 46) {
+        const d = sceneryDisplayCode(item);
+        add('s_tankwheel', (d - 44) * 3);
+      } else add('s_sceneriesbank', Math.max(0, code - 1));
+    } else if (cat === 3) {
+      add('s_edbonusbank', Math.max(0, code - 1));
+    } else if (cat === 0) {
+      if (code === 49) {
+        const dir = panoClamp(panoNum(ex, 0), 0, 3);
+        add(panoNum(ex, 1) ? 's_flameguncycleb' : 's_flamegun', dir);
+      } else if (code === 17) {
+        const dir = panoClamp(panoNum(ex, 0), 0, 3);
+        add(['s_groundpiranhaup', 's_groundpiranhadown', 's_groundpiranhaleft', 's_groundpiranharight'][dir], 2);
+      } else if (code === 22) {
+        const dir = panoClamp(panoNum(ex, 0), 0, 3);
+        add(['s_spike', 's_spike2', 's_spike3', 's_spike4'][dir], 0);
+      } else if (code === 37) {
+        const dir = panoClamp(panoNum(ex, 0), 0, 3);
+        add(['s_mfc', 's_mfc2', 's_mfc3', 's_mfc4'][dir], 0);
+      } else if (code === 20) {
+        add('s_enemiesbank', 19); add('s_roto', 0);
+      } else if (code === 39) {
+        add('s_enemiesbank', 38); add('s_troopagoldfly', 1);
+      } else if (code === 40 || code === 41) {
+        const type = panoClamp(panoNum(ex, 8), 0, 2);
+        if (code === 40) { add('s_swimfishbegin', type); add('s_swimfishend', type); add('s_fishlabel', type); }
+        else { add('s_flyfishbegin', type); add('s_flyfishend', type); add('s_fishlabel', type + 3); }
+      } else if (code === 43) {
+        const [bank, frame] = shellSprite(parseInt(ex, 10) || 0);
+        add(bank, frame);
+      } else if (code === 35) {
+        add('s_enemiesbank', 34);
+      } else {
+        add('s_enemiesbank', Math.max(0, code - 1));
+      }
+      // 倒向食人花与普通敌人共用 enemiesbank 帧，已包含在上面
+      if (code === 7 || code === 9 || code === 45 || code === 47) add('s_enemiesbank', Math.max(0, code - 1));
+    } else if (cat === 2) {
+      if (code >= 1 && code <= 16) {
+        add('s_platforms', Math.floor(code / 6));
+        add('s_platformlabels', code % 6);
+      } else if (code === 21) {
+        add('s_platforms', 2); add('s_platformlabels', 5);
+      } else if (code === 17) add('s_markersbank2', 0);
+      else if (code === 18) add('s_markersbank3', 0);
+      else if (code === 19) add('s_markersbank4', 0);
+      else if (code === 20) add('s_checkpoint', 0);
+      else if (code === 22) add('s_sealroof', 0);
+      else if (code === 23) { add('s_scrollcenter', 0); add('s_scrollcenter', 1); }
+      else if (code === 24) add('s_onlyyou', 0);
+      else if (code === 25) {
+        add('s_platforms', panoClamp(panoNum(ex, 3, 3), 0, 18));
+        add('s_platformlabels', panoClamp(panoNum(ex, 0, 3), 0, 5));
+      } else if (code === 26) add('s_pointblock5', 0);
+      else if (code === 27) add('s_pointblock6', panoClamp(panoNum(ex, 0), 0, 7));
+      else if (code === 28) add('s_yinyang', 2 * panoClamp(panoNum(ex, 0), 0, 7) + 1);
+      else if (code === 29) add('s_yinyang', 2 * panoClamp(panoNum(ex, 0), 0, 7));
+      else if (code === 30) add('s_ice', 0);
+      else if (code === 31) add('s_ledge', panoClamp(panoNum(ex, 0), 0, 2));
+      else if (code === 32) {
+        for (let i = 0; i < 4; i++) add('s_waterchanger', i);
+        add('s_waterbegin', 0); add('s_waterend', 0);
+      }
+    } else if (cat === 4) {
+      add('s_enemiesblock2', 0); add('s_enemiesblock3', 0);
+    } else if (cat === 6) {
+      add('s_blocks_sheet', 0);
+    }
+  }
+}
+
 /** 渲染整关到离屏 canvas，返回 {canvas, scale, w, h}；失败时抛出 */
 async function buildPanorama() {
   const lv = state.level;
@@ -522,11 +1019,13 @@ async function buildPanorama() {
   try {
     // 先把本关会用到的图全部等出来，避免没进入过视口的精灵/背景缺失
     const images = new Set();
-    images.add(getImage('s_blocks_sheet', 0));
+    const addSprite = (bank, frame) => images.add(getImage(bank, frame));
     const rows = (MANIFEST.bgTable || {})[String(lv.header.background)] || (MANIFEST.bgTable || {})['1'] || [];
     if (state.showBackground) {
       for (const row of rows) images.add(getBackgroundImage(row.spr));
     }
+    collectPanoramaImages(lv, addSprite);
+    // 生成器占位图等回退绘制仍可能走 iconFor，一并预载
     for (const item of lv.items) {
       const code = sceneryDisplayCode(item);
       if (item.cat === 1 && code === 42) {
@@ -546,15 +1045,14 @@ async function buildPanorama() {
     state.exportMode = true;
 
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    ctx.fillStyle = canvasColors().floor;
+    ctx.fillStyle = PANORAMA_BG_COLOR;
     ctx.fillRect(0, 0, lv.width, lv.height);
     if (state.showBackground) drawBackground(lv, 0, 0, lv.width, lv.height);
-    drawTerrain(lv, 0, 0, lv.width, lv.height);
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, lv.width, lv.height);
     ctx.clip();
-    drawItems(lv, 0, 0, lv.width, lv.height);
+    drawPanoramaLevel(lv);
     ctx.restore();
     return { canvas: out, scale, w, h };
   } finally {
@@ -974,6 +1472,31 @@ function buildEditorPane() {
   codeRow.appendChild(document.createTextNode(t('level.showCode')));
   display.appendChild(codeRow);
   pane.appendChild(display);
+
+  const panoSec = document.createElement('div');
+  panoSec.className = 'section';
+  panoSec.innerHTML = `<h3>${t('editor.panoramaOptions')}</h3>`;
+  const panoHint = document.createElement('div');
+  panoHint.className = 'readout';
+  panoHint.style.marginBottom = '6px';
+  panoHint.textContent = t('editor.panoramaOptionsHint');
+  panoSec.appendChild(panoHint);
+  for (const [key, labelKey, id] of [
+    ['solid', 'editor.drawSolid', 'ed-pano-solid'],
+    ['autoscroll', 'editor.drawAutoscroll', 'ed-pano-autoscroll'],
+  ]) {
+    const row = document.createElement('label');
+    row.className = 'chk';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = id;
+    box.checked = key === 'solid' ? state.panoramaSolid : state.panoramaAutoscroll;
+    box.onchange = () => setPanoramaOption(key, box.checked);
+    row.appendChild(box);
+    row.appendChild(document.createTextNode(t(labelKey)));
+    panoSec.appendChild(row);
+  }
+  pane.appendChild(panoSec);
 }
 
 function updateLevelInfo() {
