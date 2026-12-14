@@ -33,6 +33,12 @@ const BANK_ORIGIN = (bank) => {
 };
 const SPRITE_BASE = new URL('assets/sprites/', document.baseURI).href;
 const UI_FONT = '"Source Han Sans SC", "Source Han Sans CN", "思源黑体", "Noto Sans SC", "Microsoft YaHei", sans-serif';
+// 编辑器视图属性文字：SMWP2 的白色字芯 + 深蓝描边。
+// 蓝色取自 SMWP2 content/level/hud/level_title.tscn：
+//   theme_override_colors/font_outline_color = Color(0.13725491, 0.13725491, 0.5176471, 1)
+//   → RGB(35, 35, 132) = #232384（outline_size = 8，字芯由 HUD 主题保持白色 #ffffff）。
+const PROP_TEXT_FILL = '#ffffff';
+const PROP_TEXT_OUTLINE = '#232384';
 const BG_BASE = new URL('assets/backgrounds/', document.baseURI).href;
 const SHEET_URL = `${SPRITE_BASE}s_blocks_sheet/0.png`;
 const CELL = 32;
@@ -3772,9 +3778,11 @@ function drawRegionDragPreview(lv) {
     ctx.restore();
     ctx.save();
     ctx.font = `bold 12px ${UI_FONT}`;
-    ctx.fillStyle = '#ffd24a';
-    ctx.strokeStyle = '#000';
-    ctx.lineWidth = 3 / state.view.scale;
+    ctx.fillStyle = PROP_TEXT_FILL;
+    ctx.strokeStyle = PROP_TEXT_OUTLINE;
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.lineWidth = 4 / state.view.scale;
     ctx.textAlign = 'left';
     const label = Math.max(0, endX - sx) + '×' + Math.max(0, endY - sy);
     ctx.strokeText(label, sx, sy - 6);
@@ -5781,10 +5789,12 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
     ctx.font = `bold ${size / scale}px ${UI_FONT}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.lineWidth = 3 / scale;
-    ctx.strokeStyle = 'rgba(0,0,0,.85)';
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.lineWidth = Math.max(3, size * 0.34) / scale;
+    ctx.strokeStyle = PROP_TEXT_OUTLINE;
     ctx.strokeText(text, x, y);
-    ctx.fillStyle = color;
+    ctx.fillStyle = color || PROP_TEXT_FILL;
     ctx.fillText(text, x, y);
     ctx.restore();
   };
@@ -5809,9 +5819,9 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
       ctx.restore();
     }
     if (!cull(ex, ey)) {
-      drawLabel(String(i), ex + 3, ey + 11, '#ffffff', 13);
+      drawLabel(String(i), ex + 3, ey + 11, PROP_TEXT_FILL, 13);
       const speedText = String(Math.round((vals.speed / 100) * 100) / 100);
-      drawLabel(speedText, ex + 32, ey + 42, '#ffe9a8', 11);
+      drawLabel(speedText, ex + 32, ey + 42, PROP_TEXT_FILL, 11);
       const hovered = state.hover.cx === Math.floor(ex / CELL) && state.hover.cy === Math.floor(ey / CELL);
       if (it === state.selected || hovered) {
         const color = vals.halfOpen ? 'rgb(255,150,0)' : 'rgb(60,210,90)';
@@ -5850,7 +5860,7 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
       ctx.ellipse(ex + 16, ey - jh, 10, 5, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
-      drawLabel(String(jh), ex + 20, ey - jh - 8, '#ffe9a8', 11);
+      drawLabel(String(jh), ex + 20, ey - jh - 8, PROP_TEXT_FILL, 11);
       continue;
     }
     // ---- 金飞龟 39：轨道圆 + 多只飞龟预览 ----
@@ -5874,7 +5884,7 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
         const a = base + dirSign * ((Math.PI * 2 * i) / count);
         drawPanoSprite('s_troopagoldfly', 1, cx + rad * Math.cos(a), cy + rad * Math.sin(a));
       }
-      drawLabel(t('goldfly.trackLabel', { count, radius: rad }), ex + 2, ey + 46, '#ffe9a8', 10);
+      drawLabel(t('goldfly.trackLabel', { count, radius: rad }), ex + 2, ey + 46, PROP_TEXT_FILL, 10);
       continue;
     }
     // ---- 探照灯 20：轨道圆 + 灯球；花瓣显示最大半径圆 ----
@@ -5904,7 +5914,7 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
       const ballX = cx + rad * Math.cos(startRad);
       const ballY = cy - rad * Math.sin(startRad);
       drawPanoSprite('s_roto', 0, ballX, ballY);
-      drawLabel(petal ? t('spot.petalLabel', { radius: rad, speed: vals.radiusSpeed }) : t('spot.trackLabel', { radius: rad, speed: vals.radarSpeed }), ex + 2, ey + 46, '#ffe9a8', 10);
+      drawLabel(petal ? t('spot.petalLabel', { radius: rad, speed: vals.radiusSpeed }) : t('spot.trackLabel', { radius: rad, speed: vals.radarSpeed }), ex + 2, ey + 46, PROP_TEXT_FILL, 10);
       continue;
     }
     // ---- 场景控制 33：联动红线 ----
