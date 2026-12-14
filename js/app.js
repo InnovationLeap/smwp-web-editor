@@ -32,6 +32,7 @@ const BANK_ORIGIN = (bank) => {
   return info && info.origin ? info.origin : [0, 0];
 };
 const SPRITE_BASE = new URL('assets/sprites/', document.baseURI).href;
+const UI_FONT = '"Source Han Sans SC", "Source Han Sans CN", "思源黑体", "Noto Sans SC", "Microsoft YaHei", sans-serif';
 const BG_BASE = new URL('assets/backgrounds/', document.baseURI).href;
 const SHEET_URL = `${SPRITE_BASE}s_blocks_sheet/0.png`;
 const CELL = 32;
@@ -2117,7 +2118,7 @@ function drawPanoFluidControl(item, lv) {
   }
   // 参考全图工具会在流体控制元件旁标注 目标高度,速度
   ctx.save();
-  ctx.font = 'bold 14px sans-serif';
+  ctx.font = `bold 14px ${UI_FONT}`;
   ctx.lineWidth = 2;
   ctx.strokeStyle = '#ffffff';
   ctx.fillStyle = 'rgb(64,64,255)';
@@ -2198,7 +2199,7 @@ function drawPanoAutoscroll(lv) {
     }
     drawPanoSprite('s_scrollcenter', frame, x, y);
     ctx.save();
-    ctx.font = 'bold 14px sans-serif';
+    ctx.font = `bold 14px ${UI_FONT}`;
     ctx.lineWidth = 2;
     ctx.strokeStyle = 'green';
     ctx.fillStyle = '#ffffff';
@@ -2229,7 +2230,7 @@ function drawPanoPassages(lv) {
     passPos.set(entranceKey, en);
     drawPanoSprite('s_enemiesblock2', 0, x, cy);
     ctx.save();
-    ctx.font = 'bold 14px sans-serif';
+    ctx.font = `bold 14px ${UI_FONT}`;
     ctx.lineWidth = 2;
     ctx.strokeStyle = '#ffffff';
     ctx.fillStyle = 'rgb(0,0,255)';
@@ -2243,7 +2244,7 @@ function drawPanoPassages(lv) {
     exitPos.set(exitKey, xn);
     drawPanoSprite('s_enemiesblock3', 0, item.exitX, item.exitY);
     ctx.save();
-    ctx.font = 'bold 14px sans-serif';
+    ctx.font = `bold 14px ${UI_FONT}`;
     ctx.lineWidth = 2;
     ctx.strokeStyle = '#ffffff';
     ctx.fillStyle = 'rgb(255,0,0)';
@@ -3770,7 +3771,7 @@ function drawRegionDragPreview(lv) {
     if (endX > sx && endY > sy) drawCameraRegion(sx, sy, Math.max(sx + CELL, endX), Math.max(sy + CELL, endY));
     ctx.restore();
     ctx.save();
-    ctx.font = 'bold 12px sans-serif';
+    ctx.font = `bold 12px ${UI_FONT}`;
     ctx.fillStyle = '#ffd24a';
     ctx.strokeStyle = '#000';
     ctx.lineWidth = 3 / state.view.scale;
@@ -5160,7 +5161,7 @@ function drawTerrain(lv, vx, vy, viewW, viewH) {
         ctx.fillRect(cx * CELL, cy * CELL, CELL, CELL);
         if (state.view.scale >= 0.7) {
           ctx.fillStyle = colors.label;
-          ctx.font = '10px ui-monospace, monospace';
+          ctx.font = `10px ${UI_FONT}`;
           ctx.textAlign = 'center';
           ctx.fillText(String(id), cx * CELL + 16, cy * CELL + 20);
         }
@@ -5387,7 +5388,7 @@ function drawPipeOverlays(lv, vx, vy, viewW, viewH, margin) {
     drawPanoSprite('s_enemiesblock2', 0, e.x, e.y);
     drawPanoSprite('s_enemiesblock3', 0, e.exitX, e.exitY);
     ctx.save();
-    ctx.font = 'bold 14px sans-serif';
+    ctx.font = `bold 14px ${UI_FONT}`;
     ctx.lineWidth = 2;
     ctx.strokeStyle = '#ffffff';
     ctx.textAlign = 'left';
@@ -5777,7 +5778,7 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
   const cull = (ex, ey) => ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin;
   const drawLabel = (text, x, y, color = '#ffffff', size = 12) => {
     ctx.save();
-    ctx.font = `bold ${size / scale}px ui-monospace, monospace`;
+    ctx.font = `bold ${size / scale}px ${UI_FONT}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.lineWidth = 3 / scale;
@@ -6025,7 +6026,7 @@ function drawPlaceholder(item, ex, ey, alpha) {
   ctx.lineWidth = 1 / state.view.scale;
   ctx.strokeRect(Math.floor(ex / CELL) * CELL + 2, Math.floor(ey / CELL) * CELL + 2, CELL - 4, CELL - 4);
   ctx.fillStyle = '#0d1016';
-  ctx.font = 'bold 10px ui-monospace, monospace';
+  ctx.font = `bold 10px ${UI_FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(codeLabel(item.cat, item.code), Math.floor(ex / CELL) * CELL + 16, Math.floor(ey / CELL) * CELL + 16);
@@ -6065,7 +6066,7 @@ function drawAutopairMini(canvas, cells) {
         g.fillStyle = '#5b6b8a';
         g.fillRect(x, y, size, size);
         g.fillStyle = '#fff';
-        g.font = '8px monospace';
+        g.font = `8px ${UI_FONT}`;
         g.fillText(String(id), x + 1, y + size - 2);
       }
     }

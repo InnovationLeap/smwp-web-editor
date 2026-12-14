@@ -227,6 +227,7 @@ python tools/build_manifest.py
 - 移动端（≤860px）：顶栏保留「打开 / 保存 / 图库 / 属性 / 主题 / 语言」；图库与属性从左右滑出，点遮罩关闭；画布右下角浮动条提供撤销/重做/适应/缩放。
 - 触屏：单指绘制，双指捏合缩放并平移；`touch-action: none` 防止页面滚动。
 - 文案在 `js/i18n.js`，HTML 用 `data-i18n`，脚本一律走 `t('key')`；关卡体检消息也按语言格式化（`formatIssue`）。
+- 字体：界面与画布文字统一使用思源黑体（Source Han Sans SC；依次回退 Source Han Sans CN / 思源黑体 / Noto Sans SC / Microsoft YaHei / PingFang SC），原先的等宽字体（代码、数字、标签等）也统一到该字体；字体文件不随仓库打包，优先使用系统已安装的思源黑体。
 
 ## 已知限制
 
