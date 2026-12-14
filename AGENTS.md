@@ -43,7 +43,7 @@
   node tools/smwl.mjs roundtrip .
   node tools/smwl.mjs check test/fixtures   # PowerShell 不展开通配符，传目录
   ```
-- **字节级保守**：在规范样本下，未修改的头部、地形行、物件行、尾部设置行应原样回写；只有 dirty 项重新编码（非规范文本、BOM、混合换行等边界见 `MAINTENANCE.md` FIX-10 与 README）。改动格式/序列化逻辑必须跑 roundtrip 测试；不要新增会扩大「非规范文本被规范化」范围的改动。
+- **字节级保守**：在规范样本下，未修改的头部、地形行、物件行、尾部设置行应原样回写；只有 dirty 项重新编码（非规范文本、BOM、混合换行等边界见 `MAINTENANCE.md` FIX-11 与 README）。改动格式/序列化逻辑必须跑 roundtrip 测试；不要新增会扩大「非规范文本被规范化」范围的改动。
 - 格式与坐标补正以 GM82 源码为准（`Load_Script_*` / `Save_Script_*` / `o_ed*.gml`）；`js/items.js` 的 `OFFSETS` 与 `extraFields` 的 start/len 必须能从源码逐位对上。
 - 素材/清单：改动 `assets/` 或 `source/` 后运行 `python tools/build_manifest.py` 重新生成 `js/manifest.js`；并同步 `index.html` 里 css / manifest / app 三处 `?v=` 缓存串（可递增日期字母），否则浏览器会沿用旧清单。
 - 文案：界面文案一律走 `t('key')`，HTML 用 `data-i18n`；新增文案中文、英文都要补（`js/i18n.js`）。关卡体检消息也按语言格式化。
