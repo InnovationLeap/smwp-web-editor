@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""由 GM82 工程生成 Web Editor 用的素材清单。
+"""由 GM82 工程导出的源数据生成 Web Editor 用的素材清单。
 
-输入（相对本脚本）：
-  ../../scripts/blocks_palette_data.gml   方块面板 5 页 84 格 -> 方块编号 + 中文名
-  ../../scripts/blocks_sheet_build.gml    大表布局（12 列、每页 1 空行 + 7 行）与别名表
-  ../../sprites/<bank>/sprite.txt         frames / origin
-  ../../AGENTS.md                         物品中文名对照表
+输入（相对仓库根目录）：
+  source/blocks_palette_data.gml          方块面板 5 页 84 格 -> 方块编号 + 中文名
+  source/blocks_sheet_build.gml           大表布局（12 列、每页 1 空行 + 7 行）与别名表（当前脚本内置别名）
+  source/background_table_init.gml        背景 id -> 图层表
+  source/names.md                         物品中文名对照表（从 AGENTS.md 摘录）
+  assets/sprites/<bank>/sprite.txt        frames / origin
+  assets/backgrounds/<name>.png           背景图尺寸
 
 输出：
-  ../js/manifest.js   window.SMWP_MANIFEST = {...}
+  js/manifest.js   window.SMWP_MANIFEST = {...}
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ OUT = HERE.parent / "js" / "manifest.js"
 
 PALETTE_GML = ROOT / "source" / "blocks_palette_data.gml"
 BG_TABLE_GML = ROOT / "source" / "background_table_init.gml"
-AGENTS_MD = ROOT / "source" / "AGENTS.md"
+AGENTS_MD = ROOT / "source" / "names.md"
 SPRITES = ROOT / "assets" / "sprites"
 BACKGROUNDS = ROOT / "assets" / "backgrounds"
 
@@ -71,7 +73,7 @@ def parse_palette():
 
 
 def parse_agents_names():
-    """从 AGENTS.md 的三张表提取 3 位代码 -> 中文名。"""
+    """从 names.md 的三张表提取 3 位代码 -> 中文名。"""
     names: dict[str, str] = {}
     if not AGENTS_MD.exists():
         return names
@@ -233,7 +235,7 @@ def main():
     })
 
     manifest = {
-        "generatedFrom": "scripts/blocks_palette_data.gml + scripts/background_table_init.gml + sprites/*/sprite.txt + AGENTS.md",
+        "generatedFrom": "scripts/blocks_palette_data.gml + scripts/background_table_init.gml + sprites/*/sprite.txt + names.md",
         "blockSheet": banks.get("s_blocks_sheet", {"frames": 1, "origin": [0, 0]}),
         "blockPages": pages,
         "blockCells": cells,

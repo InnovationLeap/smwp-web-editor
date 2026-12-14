@@ -50,7 +50,7 @@ assets/
 source/           manifest 生成用的 GM82 源数据副本
   blocks_palette_data.gml
   background_table_init.gml
-  AGENTS.md
+  names.md            物品名称对照（从 GM82 AGENTS.md 摘录）
 tools/
   build_manifest.py  由 source/ + assets/ 生成 js/manifest.js
   smwl.mjs           无头 CLI
@@ -124,7 +124,7 @@ node --test test/roundtrip.test.mjs
 python tools/build_manifest.py
 ```
 
-该脚本解析 `source/*.gml` 与 `source/AGENTS.md`、读取 `assets/sprites/*/sprite.txt` 与背景图尺寸，输出 `js/manifest.js`（当前：404 个方块编号、27 个精灵库、33 个背景 id / 45 张图、78 个名称）。换素材或改方块面板后必须重跑。
+该脚本解析 `source/*.gml` 与 `source/names.md`、读取 `assets/sprites/*/sprite.txt` 与背景图尺寸，输出 `js/manifest.js`（当前：404 个方块编号、27 个精灵库、33 个背景 id / 45 张图、78 个名称）。换素材或改方块面板后必须重跑。
 
 > 本仓库的素材是 GM82 工程的打包副本；GM82 侧改动素材后，需要把对应文件重新复制过来并重跑脚本。
 
@@ -162,5 +162,5 @@ python tools/build_manifest.py
 - 保存走浏览器下载，得到的是新文件；覆盖原文件需要手动替换。
 - ≤1712 的旧关卡读取时按 GB18030 解码，保存统一写成 UTF-8（与 1.8 的行为一致），不会自动改 `version`。
 - `.smwp`（加密场景）不是关卡格式，本工具不处理。
-- 物品名称来自 `AGENTS.md` 的中文对照表，英文界面下仍显示中文名称；代码、分类和界面控件已双语。
+- 物品名称来自 `source/names.md` 的中文对照表，英文界面下仍显示中文名称；代码、分类和界面控件已双语。
 - 未识别的行（例如未来新增的行首）会原样保留并在「检查」里提示。
