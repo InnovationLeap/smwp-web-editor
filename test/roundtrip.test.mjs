@@ -252,9 +252,12 @@ test('全景图特殊素材清单包含 GM82 精灵库', () => {
     's_block85', 's_waterlittle', 's_fish1', 's_troopagold', 's_roto', 's_troopagoldfly', 's_fishlabel', 's_swimfishbegin', 's_swimfishend',
     's_flyfishbegin', 's_flyfishend', 's_spike', 's_mfc', 's_troopashell', 's_trooparedshell',
     's_troopablueshell', 's_troopashellgold', 's_buzzyshell', 's_spinyshell',
-    's_enemiesblock2', 's_enemiesblock3', 's_platforms', 's_platformlabels',
+    's_enemiesblock2', 's_enemiesblock3', 's_entrancedir', 's_platforms', 's_platformlabels',
   ];
   for (const bank of required) assert.ok(banks[bank] && banks[bank].frames > 0, `缺少 ${bank}`);
+  // 水管方向箭头：GM82 sprite origin 为 (-32,15)，绘制在 64x64 标记中心 (x+32,y+32) 并旋转
+  assert.equal(banks.s_entrancedir.origin[0], -32);
+  assert.equal(banks.s_entrancedir.origin[1], 15);
 });
 
 test('FIX-01 新建关卡 lightobject 为 71 位', () => {

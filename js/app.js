@@ -3011,7 +3011,8 @@ function drawPanoPassages(lv) {
     const entranceKey = `${x},${cy}`;
     const en = (passPos.get(entranceKey) || 0) + 1;
     passPos.set(entranceKey, en);
-    drawPanoSprite('s_enemiesblock2', 0, x, cy);
+    drawPanoSprite('s_enemiesblock2', 0, x, cy, { alpha: 0.5 });
+    drawPipeDirArrow(x, cy, item.dirIn, 0.5);
     ctx.save();
     ctx.font = `bold 14px ${UI_FONT}`;
     ctx.lineWidth = 2;
@@ -3025,7 +3026,8 @@ function drawPanoPassages(lv) {
     const exitKey = `${item.exitX},${item.exitY}`;
     const xn = (exitPos.get(exitKey) || 0) + 1;
     exitPos.set(exitKey, xn);
-    drawPanoSprite('s_enemiesblock3', 0, item.exitX, item.exitY);
+    drawPanoSprite('s_enemiesblock3', 0, item.exitX, item.exitY, { alpha: 0.5 });
+    drawPipeDirArrow(item.exitX, item.exitY, item.dirOut, 0.5);
     ctx.save();
     ctx.font = `bold 14px ${UI_FONT}`;
     ctx.lineWidth = 2;
@@ -3147,7 +3149,7 @@ function collectPanoramaImages(lv, add) {
         add('s_waterbegin', 0); add('s_waterend', 0);
       }
     } else if (cat === 4) {
-      add('s_enemiesblock2', 0); add('s_enemiesblock3', 0);
+      add('s_enemiesblock2', 0); add('s_enemiesblock3', 0); add('s_entrancedir', 0);
     } else if (cat === 6) {
       add('s_blocks_sheet', 0);
     }
@@ -6696,8 +6698,11 @@ function drawPipeOverlays(lv, vx, vy, viewW, viewH, margin) {
     const entIn = e.x >= vx - margin && e.x <= vx + viewW + margin && e.y >= vy - margin && e.y <= vy + viewH + margin;
     const exitIn = e.exitX >= vx - margin && e.exitX <= vx + viewW + margin && e.exitY >= vy - margin && e.exitY <= vy + viewH + margin;
     if (!entIn && !exitIn) continue;
-    drawPanoSprite('s_enemiesblock2', 0, e.x, e.y);
-    drawPanoSprite('s_enemiesblock3', 0, e.exitX, e.exitY);
+    drawPanoSprite('s_enemiesblock2', 0, e.x, e.y, { alpha: 0.5 });
+    drawPanoSprite('s_enemiesblock3', 0, e.exitX, e.exitY, { alpha: 0.5 });
+    // 方向箭头：入口/出口标记的 64x64 中心为轴，按文件里的方向 0右/1上/2左/3下旋转
+    drawPipeDirArrow(e.x, e.y, e.it.dirIn, 0.5);
+    drawPipeDirArrow(e.exitX, e.exitY, e.it.dirOut, 0.5);
     ctx.save();
     ctx.font = `bold 14px ${UI_FONT}`;
     ctx.lineWidth = 2;
@@ -6763,6 +6768,17 @@ function drawDirArrow(x, y, dir, alpha = 1) {
   ctx.restore();
 }
 
+/**
+ * GM82 水管入口/出口方向箭头：o_edpassage.gml 用 s_entrancedir（30x31，origin -32,15），
+ * 在 64x64 标记中心（x+32,y+32）按 dir*90° 逆时针旋转绘制（alpha 0.5）。
+ * 这里换算成 Canvas 的顺时针旋转角（取负）并沿用相同原点；缺图时退回手绘箭头。
+ */
+function drawPipeDirArrow(x, y, dir, alpha = 0.5) {
+  const d = ((Math.trunc(Number(dir)) || 0) % 4 + 4) % 4;
+  if (drawPanoSprite('s_entrancedir', 0, x + 32, y + 32, { angle: -d * Math.PI / 2, alpha })) return;
+  drawDirArrow(x + 16, y + 16, d, alpha);
+}
+
 function drawPipeBlockGhost(x, y, bank, alpha) {
   if (!drawPanoSprite(bank, 0, x, y, { alpha })) {
     ctx.save();
@@ -6783,16 +6799,18 @@ function drawPipeWizardPreview(lv) {
   }
   const ex = wiz.x;
   const ey = wiz.y;
-  drawPipeBlockGhost(ex, ey, 's_enemiesblock2', 0.9);
+  drawPipeBlockGhost(ex, ey, 's_enemiesblock2', 0.5);
   if (wiz.stage === 1) {
     const dir = directionFromPoint(ex, ey, state.mouseWorld);
-    drawDirArrow(ex, ey, dir, 1);
+    drawPipeDirArrow(ex, ey, dir, 1);
   } else if (wiz.stage === 2) {
+    drawPipeDirArrow(ex, ey, wiz.dirIn, 0.5);
     if (cx >= 0 && cy >= 0) drawPipeBlockGhost(cx * CELL, cy * CELL, 's_enemiesblock3', 0.5);
   } else if (wiz.stage === 3) {
-    drawPipeBlockGhost(wiz.exitX, wiz.exitY, 's_enemiesblock3', 0.9);
+    drawPipeDirArrow(ex, ey, wiz.dirIn, 0.5);
+    drawPipeBlockGhost(wiz.exitX, wiz.exitY, 's_enemiesblock3', 0.5);
     const dir = directionFromPoint(wiz.exitX, wiz.exitY, state.mouseWorld);
-    drawDirArrow(wiz.exitX, wiz.exitY, dir, 1);
+    drawPipeDirArrow(wiz.exitX, wiz.exitY, dir, 1);
   }
 }
 

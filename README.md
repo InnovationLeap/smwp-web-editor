@@ -84,7 +84,7 @@ img/               SMWP 图标与 favicon
 - 自动临时副本：每次保存后把输出存入 IndexedDB，保留最近 N 份（编辑器设置中可调，0 = 不保留，最多 50），可在设置页下载或清空；不阻塞主保存流程，也不影响撤销栈。
 - 尺寸调整：宽高字段为只读；点「调整关卡尺寸…」或按 F7 打开向导，以 tiles 输入宽高（20..1920 / 15..1920）与原点平移，越界时二次确认。方块网格、全部物件坐标、区域端点（鱼/镜头/流体控制）、通道连接两端、水位与自动流体参数按 GM8 `ed_resize_level` 的规则联动迁移，可撤销。
 - 精确移动：指向当前工具类别的物件后按住 Z 锁定，方向键移动 1px、R/F/D/G 移动 16px；方向键按住约 10 帧后连续 1px；画布左下显示当前坐标与相对 32 网格偏移。鱼/镜头/流体控制区域可指向尾端手柄改尺寸（镜头最小 640×480、流体区域最小 1 格、鱼尾不低于起点），通道连接可分别移动入口与出口，整体可撤销。
-- 通道连接（4 类）：调色板「标记」分类首格 PASSAGE（通道）选择工具后四步放置（入口 → 入口朝向 → 出口 → 出口朝向）；画布显示入口/出口方块与按 (x,y) 排序的蓝/红配对编号；右键取消向导或删除整条通道；写入 19 字符规范行（朝上入口的 y 按 GM8 规则 +32），读取/修改保持 round-trip。
+- 通道连接（4 类）：调色板「标记」分类首格 PASSAGE（通道）选择工具后四步放置（入口 → 入口朝向 → 出口 → 出口朝向）；画布按 GM8 绘制半透明入口/出口 PASS 标记、方向箭头（`s_entrancedir`，以 64×64 标记中心为轴按朝向旋转）与按 (x,y) 排序的蓝/红配对编号，四步向导期间同样显示方向箭头与已有端的标记；右键取消向导或删除整条通道；写入 19 字符规范行（朝上入口的 y 按 GM8 规则 +32），读取/修改保持 round-trip。
 - 通道属性：选中通道连接后可在右侧属性面板编辑入口/出口坐标与出入口朝向（朝向 0 右 / 1 上 / 2 左 / 3 下）；入口朝上时文件 y 自动按 +32 换算，保持编辑器位置不变；删除/移动后配对编号按 (x,y) 自动重排。
 - 调色板布局（顺序与 GM82 前端一致；方块 12 列、物品 6 列）：方块与敌人/景物/标记/奖励都不再分页，全部在同一页滚动显示，原 GM82 分页之间用分隔线隔开（方块：原 5 页 12×7；敌人：1–24 / 25–48 / 49 喷火枪；景物：01–12,13,22,23,24,14,15,19,20,21,16,17,18 / 25–46；标记：首格 PASSAGE/通道，其后 17,18,19,20,22,23,24,26,27,28,29,30,31,32,33,34，第三行第 6 格留空，末行 6 格为运输桥 25 的 6 种类型 0–5；奖励：01–12,19–24,13–18 / 25–27）。每页末尾用于对齐的空格不显示；管道不再作为独立分类。物品图标按统一基准比例绘制（内容最大边 64 世界像素以内共用同一缩放），只有超过该基准的大物件（如景物大城堡）才单独缩小到格内。
 - 背景选择页：关卡面板「选择背景…」打开 3 页 × 12 格的背景选择页（列表来自 GM82 `background_palette_data`），含 33 个有效背景的实时缩略图、名称、视差角标与 COMING SOON 空槽；点击即写入 `header.background` 并进入撤销栈，数字输入仍可快速设置。
@@ -210,7 +210,7 @@ python tools/build_manifest.py
 | 方块网格 | `Save_Script_Blocks.gml`（2 字符/格） | `decodeBlockPair` / `encodeBlock` |
 | Base62 坐标 | `scripts/transA.gml` / `transB.gml` | `decodeCoord` / `encodeCoord` |
 | 0/1/2/3 类物件 | `Save_Script_Enemy.gml` / `Save_Script_Rest.gml` | `parseItemLine` / `encodeItemLine` |
-| 4 类通道连接 | `Save_Script_Passage.gml` / `ed_place_passage.gml` / `ed_passage_reindex.gml` | 四步向导、`pipeEditorPos`/`pipeStoredY`/`sortedPassages`、19 字符行 |
+| 4 类通道连接 | `Save_Script_Passage.gml` / `ed_place_passage.gml` / `ed_passage_reindex.gml` / `o_edpassage.gml` | 四步向导、`pipeEditorPos`/`pipeStoredY`/`sortedPassages`、19 字符行；入口/出口 64×64 标记与 `s_entrancedir` 方向箭头（alpha 0.5，画布与全景图） |
 | 编辑器坐标补正 | `Load_Script_Masta.gml` 与保存脚本的 `objectoffset=0` 分支 | `js/items.js` 的 `OFFSETS` / `toEditor` / `toStored`；ObjOffset=YES 的绘制额外位移 `editorWysiwygShift`（`o_edenemyblock.gml` Draw 的 7/9/45/47）与摆放吸附 `placementEditorPos`（`o_edmain.gml` 3000–3053 的 6/7/8/9/23/44/45/46/47），测试逐项核对 0–3 类编号与吸附公式 |
 | 关卡尺寸调整 | `o_edmain.gml` F7 / `ed_resize_level.gml` | `resizeLevel` + F7 向导（整关快照撤销） |
 | 尾部 `key=value` | `Save_Script_Main.gml` | 按原顺序保留，改过的行重写 |

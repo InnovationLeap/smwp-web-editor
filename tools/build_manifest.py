@@ -39,7 +39,7 @@ BANKS = [
     "s_platforms", "s_platformlabels", "s_pointblock5", "s_pointblock6",
     "s_yinyang", "s_ice", "s_ledge", "s_waterchanger", "s_waterbegin",
     "s_waterend", "s_camerabegin", "s_cameraend", "s_bgmchange", "s_weathericon", "s_tankwheel",
-    "s_flamegun", "s_flameguncycleb",
+    "s_flamegun", "s_flameguncycleb", "s_entrancedir",
     # 全景图渲染用到的 GM82 游戏素材
     "s_roto", "s_troopagoldfly", "s_fishlabel", "s_swimfishbegin", "s_swimfishend",
     "s_flyfishbegin", "s_flyfishend", "s_groundpiranhaup", "s_groundpiranhadown",
