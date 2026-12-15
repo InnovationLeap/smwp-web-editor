@@ -75,7 +75,10 @@ export function isWysiwygGridSnapItem(cat, code) {
 export function placementEditorPos(cat, code, cx, cy, mouseWorldX, objOffsetOn) {
   const cellX = cx * 32;
   const cellY = cy * 32;
-  if (!objOffsetOn || !isWysiwygGridSnapItem(cat, code)) return [cellX, cellY];
+  // 强制卷轴（标记 23）在 GM82 o_edmain.gml 1707–1724 中无论是 ObjOffset 开关都按鼠标半格吸附：
+  // ed_place_marker(23, floor((mouse_x-16)/32)*32+16, floor(mouse_y/32)*32)
+  const scrollSnap = cat === 2 && code === 23;
+  if ((!objOffsetOn || !isWysiwygGridSnapItem(cat, code)) && !scrollSnap) return [cellX, cellY];
   if (Number.isFinite(mouseWorldX)) {
     const local = mouseWorldX - Math.floor(mouseWorldX / 32) * 32;
     return [local < 16 ? cellX - 16 : cellX + 16, cellY];
@@ -220,6 +223,10 @@ export function iconFor(cat, code, opts = {}) {
         return { bank: 's_waterchanger', frame: Math.min(3, fluidType + 2 * lava), ax: 0, ay: 0, alpha: 1 };
       }
     }
+    // 强制卷轴（23）：s_scrollcenter 两帧（0 普通绿 / 1 半开放橙黄）；物品库/最近使用跟随 halfOpen 变体
+    if (code === 23 && has('s_scrollcenter')) {
+      return { bank: 's_scrollcenter', frame: opts.halfOpen ? 1 : 0, ax: 0, ay: 0, alpha: 0.45 };
+    }
     const table = {
       17: ['s_markersbank2', 0, 0, 32, 1],
       18: ['s_markersbank3', 0, 0, 0, 0.45],
@@ -227,7 +234,6 @@ export function iconFor(cat, code, opts = {}) {
       20: ['s_checkpoint', 0, 0, 0, 1],
       21: ['s_markersbank', 17, 0, 0, 1],
       22: ['s_sealroof', 0, 0, 0, 0.45],
-      23: ['s_scrollcenter', 0, 0, 0, 0.45],
       24: ['s_onlyyou', 0, 0, 0, 0.45],
       25: ['s_platforms', 0, 0, 0, 1],
       26: ['s_pointblock5', 0, 0, 0, 1],
@@ -566,7 +572,8 @@ export function writeExtra(cat, code, values, oldExtra = '') {
     } else if (f.signed) {
       const n = Math.trunc(Number(v) || 0);
       const abs = String(Math.min(10 ** (f.len - 1) - 1, Math.abs(n))).padStart(f.len - 1, '0');
-      text = (n < 0 ? '-' : '') + abs;
+      // 与 GM82 real_string_length 一致：负数 -05、正数 001（正数补前导 0，符号占 1 位）
+      text = n < 0 ? `-${abs}` : `0${abs}`;
     } else {
       text = String(Math.max(0, Math.trunc(v))).padStart(f.len, '0');
     }

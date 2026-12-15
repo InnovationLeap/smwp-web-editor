@@ -77,3 +77,23 @@ export function clampStepValue(value, min, max) {
   const v = Math.trunc(Number(value) || 0);
   return Math.max(min, Math.min(max, v));
 }
+
+/**
+ * 花瓣探照灯半径变化（GM82 o_roto / o_edenemyblock 预览）：
+ * 从初始半径 initial 出发，每帧移动 |radiusSpeed| 像素，在 0..maxRadius 间往返；
+ * radiusSpeed 为负时初始方向向内，为 0 或 maxRadius<=0 时保持初始半径。
+ */
+export function petalRadiusAt(initial, maxRadius, radiusSpeed, frames) {
+  const r0 = Math.max(0, Math.min(999, Math.trunc(Number(initial) || 0)));
+  const maxR = Math.max(0, Math.min(999, Math.trunc(Number(maxRadius) || 0)));
+  if (maxR <= 0) return r0;
+  const speed = Math.abs(Number(radiusSpeed) || 0);
+  if (speed <= 0) return Math.min(r0, maxR);
+  const f = Math.max(0, Number(frames) || 0);
+  if (f === 0) return r0;
+  const dir = (Number(radiusSpeed) || 0) < 0 ? -1 : 1;
+  const period = 2 * maxR;
+  const x = r0 + dir * speed * f;
+  const m = ((x % period) + period) % period;
+  return m <= maxR ? m : period - m;
+}

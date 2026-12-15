@@ -15,7 +15,7 @@ import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
 import { shouldCommitTouchIntent, isFineTouchPlacement, touchLoupeWorldSize } from '../js/touch.js';
 import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, toggleRecentPin, recentEntryMatchesTool } from '../js/recent.js';
-import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue, WIZARD_STEP_OPTIONS, normalizeWizardStep, firstStepMultiple, quantizeStepValue, stepRangeValue } from '../js/stepwizard.js';
+import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue, WIZARD_STEP_OPTIONS, normalizeWizardStep, firstStepMultiple, quantizeStepValue, stepRangeValue, petalRadiusAt } from '../js/stepwizard.js';
 import { detectMobilePlatform } from '../js/platform.js';
 import { AUTOPAIR_GROUPS, AUTOPAIR_CHECKS, autopairCheckFor, autopairChoiceValid, autopairPlan } from '../js/autopair.js';
 import { lightBitForItem, normalizeLightString, toggleLightBitInString, countLitBits, EXTRA_LIGHT_BITS } from '../js/lighting.js';
@@ -208,6 +208,22 @@ test('ObjOffset=YES 摆放：6/7/8/9/23/44/45/46/47 按鼠标半格吸附到网�
   assert.equal(isWysiwygGridSnapItem(1, 23), false);
   assert.equal(isWysiwygGridSnapItem(2, 23), false);
   assert.deepEqual(placementEditorPos(0, 23, cx, cy, undefined, true), [cx * 32 + 16, cy * 32]);
+  // 强制卷轴 23（标记）：GM82 o_edmain.gml 1707–1724 无论 ObjOffset 开关都按鼠标半格吸附
+  for (const on of [true, false]) {
+    for (const local of [0, 7, 15.5]) {
+      assert.deepEqual(placementEditorPos(2, 23, cx, cy, cx * 32 + local, on), [cx * 32 - 16, cy * 32], `卷轴左半 ${on} ${local}`);
+    }
+    for (const local of [16, 20, 31.5]) {
+      assert.deepEqual(placementEditorPos(2, 23, cx, cy, cx * 32 + local, on), [cx * 32 + 16, cy * 32], `卷轴右半 ${on} ${local}`);
+    }
+    for (let local = 0; local < 32; local += 0.5) {
+      const mouseX = cx * 32 + local;
+      const gmX = Math.floor((mouseX - 16) / 32) * 32 + 16;
+      const [ex] = placementEditorPos(2, 23, cx, cy, mouseX, on);
+      assert.equal(ex, gmX, `卷轴 local ${local} objOffset=${on}`);
+    }
+  }
+  assert.deepEqual(placementEditorPos(2, 23, cx, cy, undefined, true), [cx * 32 + 16, cy * 32]);
 });
 
 test('关卡体检能发现缺起始点', async () => {
@@ -711,6 +727,43 @@ test('探照灯 / 金飞龟 / 跳乌龟分步放置的几何与参数边界', ()
   assert.equal(stepRangeValue(48, 0, 999, 16, -1), 32);
 });
 
+test('花瓣半径变化速度的有符号 3 位载荷与 GM82 一致（正数前导 0、负数 -xx）', () => {
+  const enc = (v) => writeExtra(0, 20, {
+    radius: 96, startAngle: 45, radarSpeed: 2, isPetal: 1, maxRadius: 200, radiusSpeed: v,
+  }, '');
+  assert.equal(enc(0), '0960450021200000');
+  assert.equal(enc(1), '0960450021200001');
+  assert.equal(enc(5), '0960450021200005');
+  assert.equal(enc(10), '0960450021200010');
+  assert.equal(enc(99), '0960450021200099');
+  assert.equal(enc(-1), '0960450021200-01');
+  assert.equal(enc(-5), '0960450021200-05');
+  assert.equal(enc(-99), '0960450021200-99');
+  // 读写互逆，正数不再被写成 010 而被读成 10
+  for (const v of [-99, -5, -1, 0, 1, 5, 10, 99]) {
+    const e = enc(v);
+    assert.equal(e.length, 16);
+    assert.equal(readExtra(0, 20, e).radiusSpeed, v);
+    assert.equal(writeExtra(0, 20, readExtra(0, 20, e), e), e);
+  }
+});
+
+test('花瓣探照灯半径变化预览按 GM82 o_roto 在 0..最大半径间往返', () => {
+  assert.equal(petalRadiusAt(96, 200, 5, 0), 96);
+  assert.equal(petalRadiusAt(96, 200, 5, 20), 196);
+  assert.equal(petalRadiusAt(96, 200, 5, 21), 199);
+  assert.equal(petalRadiusAt(96, 200, 5, 40), 104);
+  assert.equal(petalRadiusAt(96, 200, 5, 60), 4);
+  assert.equal(petalRadiusAt(96, 200, 5, 61), 1);
+  // 负半径变化速度：从初始半径向内，碰到 0 后反弹
+  assert.equal(petalRadiusAt(96, 200, -5, 10), 46);
+  assert.equal(petalRadiusAt(96, 200, -5, 20), 4);
+  assert.equal(petalRadiusAt(96, 200, -5, 21), 9);
+  // 速度 0 或最大半径 0：保持初始半径
+  assert.equal(petalRadiusAt(96, 200, 0, 100), 96);
+  assert.equal(petalRadiusAt(96, 0, 5, 100), 96);
+});
+
 test('设备平台识别：移动 UA、iPadOS 触屏与桌面端', () => {
   assert.equal(detectMobilePlatform({ userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36' }), true);
   assert.equal(detectMobilePlatform({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' }), true);
@@ -749,6 +802,17 @@ test('敌人变体图标按龟壳/地刺/喷火枪类型映射到 GM82 精灵', 
     assert.equal(iconFor(2, 31, { solidType: 2, palette: true }).frame, 2);
     assert.equal(iconFor(2, 31, { solidType: 99 }).frame, 2);
     assert.equal(iconFor(2, 31, { solidType: -1 }).frame, 0);
+    // 强制卷轴 23：物品库/最近使用图标按 halfOpen 选 s_scrollcenter 帧（0 普通绿 / 1 半开放橙黄）
+    assert.deepEqual(iconFor(2, 23), { bank: 's_scrollcenter', frame: 0, ax: 0, ay: 0, alpha: 0.45 });
+    assert.equal(iconFor(2, 23, { halfOpen: 1 }).frame, 1);
+    assert.equal(iconFor(2, 23, { halfOpen: 1, palette: true }).frame, 1);
+    assert.equal(iconFor(2, 23, { halfOpen: 0 }).frame, 0);
+    // 流体控制（标记 32）：可复用/一次性是 s_waterchanger 砖块（熔岩+2 帧），区域型用 s_waterbegin 区域标识
+    assert.deepEqual(iconFor(2, 32, { type: 0 }), { bank: 's_waterchanger', frame: 0, ax: 0, ay: 0, alpha: 1 });
+    assert.equal(iconFor(2, 32, { type: 1 }).frame, 1);
+    assert.equal(iconFor(2, 32, { type: 0, lava: 1 }).frame, 2);
+    assert.deepEqual(iconFor(2, 32, { fluidType: 2 }), { bank: 's_waterbegin', frame: 0, ax: 0, ay: 0, alpha: 1 });
+    assert.deepEqual(iconFor(2, 32, { type: 2, palette: true }), { bank: 's_waterbegin', frame: 0, ax: 0, ay: 0, alpha: 1 });
   } finally {
     if (prev === undefined) delete globalThis.SMWP_MANIFEST;
     else globalThis.SMWP_MANIFEST = prev;

@@ -26,7 +26,7 @@ import {
 } from './keyconfig.js';
 import { shouldCommitTouchIntent, isFineTouchPlacement, touchLoupeWorldSize } from './touch.js';
 import {
-  orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue,
+  orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue, petalRadiusAt,
   WIZARD_STEP_OPTIONS, normalizeWizardStep, firstStepMultiple, quantizeStepValue, stepRangeValue,
 } from './stepwizard.js';
 import { interpolateCubic } from './camera.js';
@@ -840,6 +840,65 @@ function openAutoscrollDialog() {
   openModal({ title: t('scroll.title'), body, actions });
 }
 
+/** 放置强制卷轴（标记 23）前输入滚屏速度（GM82 ed_place_marker 的 get_integer 问询）；默认沿用上一次输入。 */
+function openAutoscrollPlaceDialog(cx, cy, opts = {}) {
+  const baseExtra = opts.extra || buildToolExtra(2, 23);
+  const baseVals = readExtra(2, 23, baseExtra);
+  const initialSpeed = String(baseExtra || '').length >= 3 ? baseVals.speed : 100;
+  const body = document.createElement('div');
+  const hint = document.createElement('p');
+  hint.className = 'readout';
+  hint.textContent = t('scroll.placeHint');
+  body.appendChild(hint);
+  const row = document.createElement('div');
+  row.className = 'field';
+  const label = document.createElement('label');
+  label.textContent = t('scroll.speed');
+  label.htmlFor = 'scroll-place-speed-input';
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.id = 'scroll-place-speed-input';
+  input.min = '0';
+  input.max = '6000';
+  input.step = '1';
+  input.value = String(initialSpeed);
+  input.setAttribute('aria-label', t('scroll.speed'));
+  row.appendChild(label);
+  row.appendChild(input);
+  body.appendChild(row);
+  const warning = document.createElement('div');
+  warning.className = 'warn-text';
+  warning.id = 'scroll-place-speed-warning';
+  warning.hidden = true;
+  body.appendChild(warning);
+  openModal({
+    title: t('scroll.placeTitle'),
+    body,
+    actions: [
+      { label: t('ui.cancel') },
+      {
+        label: t('ui.ok'),
+        kind: 'primary',
+        id: 'btn-scroll-place-ok',
+        onClick: () => {
+          const speed = Number(input.value);
+          if (!Number.isInteger(speed) || speed < 0 || speed > 6000) {
+            warning.textContent = t('toast.scrollSpeedRange');
+            warning.hidden = false;
+            try { input.focus(); } catch { /* ignore */ }
+            return false;
+          }
+          state.toolVariant['2-23'] = { ...(state.toolVariant['2-23'] || {}), speed };
+          const nextExtra = writeExtra(2, 23, { speed, halfOpen: baseVals.halfOpen ? 1 : 0 }, baseExtra);
+          placeObject(2, 23, cx, cy, { extra: nextExtra, mouseX: opts.mouseX, skipScrollPrompt: true });
+          return true;
+        },
+      },
+    ],
+  });
+  requestAnimationFrame(() => { try { input.focus(); input.select(); } catch { /* ignore */ } });
+}
+
 function autoLinkedValue(lv, item) {
   if (!lv || !item) return 0;
   const c = itemEditorCell(item);
@@ -1331,13 +1390,18 @@ function startPlaceWizard(code, cx, cy) {
     const store = state.toolVariant['0-20'] || {};
     const v = readExtra(0, 20, buildToolExtra(0, 20));
     const isPetal = !!v.isPetal;
+    const storedMax = store.maxRadius;
+    const storedSpeed = store.radiusSpeed;
     state.placeWizard = {
       cat: 0, code: 20, cx, cy, stage: 'radius', isPetal,
       radius: clampStepValue(v.radius, 0, 999),
       angle: clampStepValue(v.startAngle, 0, 359),
       speed: clampStepValue(store.radarSpeed !== undefined ? store.radarSpeed : (v.radarSpeed || 1), 1, 360),
-      maxRadius: clampStepValue(store.maxRadius !== undefined ? store.maxRadius : (v.maxRadius || 200), 0, 999),
-      radiusSpeed: clampStepValue(store.radiusSpeed !== undefined ? store.radiusSpeed : (isPetal ? v.radiusSpeed : 1), -99, 99),
+      // 花瓣默认值：GM82 o_edenemyblock 的 rotomr[1]=200 / rotors[1]=1；避免继承 0/0 导致预览无半径变化
+      maxRadius: clampStepValue(storedMax !== undefined && storedMax > 0 ? storedMax : (v.maxRadius || 200), 0, 999),
+      radiusSpeed: clampStepValue(isPetal
+        ? (storedSpeed !== undefined && storedSpeed !== 0 ? storedSpeed : (v.radiusSpeed || 1))
+        : 1, -99, 99),
     };
   } else if (code === 39) {
     const v = readExtra(0, 39, buildToolExtra(0, 39));
@@ -1368,6 +1432,7 @@ function finishPlaceWizard() {
   if (!w) return false;
   let extra = '';
   if (w.code === 20) {
+    if (w.isPetal && !(w.maxRadius > 0)) { w.maxRadius = 200; if (!w.radiusSpeed) w.radiusSpeed = 1; }
     extra = writeExtra(0, 20, {
       radius: w.radius,
       startAngle: w.angle,
@@ -1486,6 +1551,7 @@ function adjustPlaceWizardWheel(dir) {
     w.speed = wrapSpinSpeed(w.speed, delta);
   } else if (w.code === 20 && w.stage === 'petalSpeed') {
     w.radiusSpeed = clampStepValue(w.radiusSpeed + delta, -99, 99);
+    w.animStart = nowMs();
   } else if (w.code === 39 && w.stage === 'count') {
     w.count = clampStepValue(w.count + delta, 1, 360);
   } else {
@@ -1586,15 +1652,16 @@ function renderPlaceWizardPanel() {
 
   const fields = [];
   if (w.code === 20) {
+    const resetPetalAnim = () => { if (w.stage === 'petalSpeed') w.animStart = nowMs(); };
     fields.push(
-      { labelKey: 'xf.radius', min: 0, max: 999, get: () => w.radius, set: (v) => { w.radius = v; } },
+      { labelKey: 'xf.radius', min: 0, max: 999, get: () => w.radius, set: (v) => { w.radius = v; resetPetalAnim(); } },
       { labelKey: 'xf.startAngle', min: 0, max: 359, get: () => w.angle, set: (v) => { w.angle = v; } },
-      { labelKey: 'xf.radarSpeed', min: 1, max: 360, get: () => w.speed, set: (v) => { w.speed = v; } },
+      { labelKey: 'xf.radarSpeed', min: 1, max: 360, get: () => w.speed, set: (v) => { w.speed = v; resetPetalAnim(); } },
     );
     if (w.isPetal) {
       fields.push(
-        { labelKey: 'xf.maxRadius', min: 0, max: 999, get: () => w.maxRadius, set: (v) => { w.maxRadius = v; } },
-        { labelKey: 'xf.radiusSpeed', min: -99, max: 99, get: () => w.radiusSpeed, set: (v) => { w.radiusSpeed = v; } },
+        { labelKey: 'xf.maxRadius', min: 0, max: 999, get: () => w.maxRadius, set: (v) => { w.maxRadius = v; resetPetalAnim(); } },
+        { labelKey: 'xf.radiusSpeed', min: -99, max: 99, get: () => w.radiusSpeed, set: (v) => { w.radiusSpeed = v; resetPetalAnim(); } },
       );
     }
   } else if (w.code === 39) {
@@ -1759,11 +1826,22 @@ function drawPlaceWizardPreview(lv) {
       drawCircle(hover.radius, 'rgba(255,140,60,.85)', true);
       drawWizardLabel(t('wizard.orbit', { radius: hover.radius, angle: hover.angle }), ex + 2, ey + 46);
     } else {
-      drawCircle(w.radius, 'rgba(255,240,160,.85)');
-      if (w.isPetal) drawCircle(w.maxRadius, 'rgba(255,140,60,.75)', true);
-      const spinDeg = (w.stage === 'speed' || w.stage === 'petalSpeed') ? animSec * 60 * w.speed : 0;
+      let curRadius = w.radius;
+      let spinDeg = 0;
+      if (w.isPetal && w.stage === 'petalSpeed') {
+        // GM82 花瓣预览：从初始半径起按 |radiusSpeed| px/帧在 0..maxRadius 往返，同时按 speed 旋转
+        const frames = animSec * 60;
+        curRadius = petalRadiusAt(w.radius, w.maxRadius, w.radiusSpeed, frames);
+        spinDeg = frames * w.speed;
+        drawCircle(w.maxRadius, 'rgba(255,140,60,.65)', true);
+        drawCircle(curRadius, 'rgba(255,180,80,.95)');
+      } else {
+        drawCircle(w.radius, 'rgba(255,240,160,.85)');
+        if (w.isPetal) drawCircle(w.maxRadius, 'rgba(255,140,60,.75)', true);
+        spinDeg = (w.stage === 'speed' || w.stage === 'petalSpeed') ? animSec * 60 * w.speed : 0;
+      }
       const a = (((w.angle + spinDeg) % 360) * Math.PI) / 180;
-      drawPanoSprite('s_roto', 0, ccx + w.radius * Math.cos(a), ccy - w.radius * Math.sin(a));
+      drawPanoSprite('s_roto', 0, ccx + curRadius * Math.cos(a), ccy - curRadius * Math.sin(a));
       drawWizardLabel(w.isPetal
         ? t('spot.petalLabel', { radius: w.radius, speed: w.radiusSpeed })
         : t('spot.trackLabel', { radius: w.radius, speed: w.speed }), ex + 2, ey + 46);
@@ -6032,6 +6110,14 @@ function buildItemPane() {
     pane.innerHTML = `<p class="readout">${tMobile('item.hint')}</p>`;
     return;
   }
+  // 兼容旧数据：普通探照灯在属性面板切成花瓣时可能留下 maxRadius=0（不会产生半径变化）；按 GM82 默认 200/1 修复
+  if (item.cat === 0 && item.code === 20) {
+    const pv = readExtra(0, 20, item.extra || '');
+    if (pv.isPetal && !(pv.maxRadius > 0)) {
+      item.extra = writeExtra(0, 20, { ...pv, maxRadius: 200, radiusSpeed: pv.radiusSpeed || 1 }, item.extra || '');
+      item.dirty = true;
+    }
+  }
   if (!item._ancestor) item._ancestor = {};
 
   const head = document.createElement('div');
@@ -6184,6 +6270,11 @@ function buildItemPane() {
         const oldExtra = item.extra;
         const nextValues = { ...readExtra(item.cat, item.code, oldExtra) };
         nextValues[f.key] = val;
+        if (item.cat === 0 && item.code === 20 && f.key === 'isPetal' && Number(val) === 1) {
+          // 切换成花瓣探照灯时补 GM82 默认最大半径与半径变化速度，否则 0/0 预览没有半径变化
+          if (!(nextValues.maxRadius > 0)) nextValues.maxRadius = 200;
+          if (!nextValues.radiusSpeed) nextValues.radiusSpeed = 1;
+        }
         const rangeErr = paramValueError(item, f, nextValues);
         if (rangeErr) {
           toast(t(rangeErr), true);
@@ -6199,6 +6290,8 @@ function buildItemPane() {
           () => { item.extra = oldExtra; item.dirty = true; afterMutation(); buildItemPane(); },
           () => { item.extra = nextExtra; item.dirty = true; afterMutation(); buildItemPane(); });
         afterMutation();
+        // 探照灯：切换花瓣会补默认值、改半径速度会切换提示，重建面板让输入与提示立即一致
+        if (item.cat === 0 && item.code === 20) buildItemPane();
       };
       const range = f.type === 'num' ? WEATHER_RANGES[f.key] : null;
       if (range) {
@@ -6230,6 +6323,15 @@ function buildItemPane() {
         row.appendChild(input);
       }
       sec.appendChild(row);
+    }
+    if (item.cat === 0 && item.code === 20) {
+      const pv = readExtra(0, 20, item.extra || '');
+      if (pv.isPetal && pv.radiusSpeed === 0 && pv.maxRadius > 0) {
+        const hint = document.createElement('div');
+        hint.className = 'readout';
+        hint.textContent = t('spot.zeroSpeedHint');
+        sec.appendChild(hint);
+      }
     }
     pane.appendChild(sec);
   }
@@ -7351,6 +7453,44 @@ function drawItemDragPreview(lv) {
   ctx.restore();
 }
 
+/**
+ * 花瓣探照灯预览的有效参数：旧数据或属性面板刚切到花瓣时可能留下 maxRadius=0 / radiusSpeed=0，
+ * 实际 GM82 花瓣默认是 200/1；这种 0/0 组合按默认值演示，避免预览看起来没有半径变化。
+ */
+function petalPreviewParams(vals) {
+  let maxRadius = Math.max(0, Math.min(999, vals.maxRadius | 0));
+  let radiusSpeed = Math.trunc(Number(vals.radiusSpeed) || 0);
+  if (maxRadius === 0) {
+    // 最大半径 0 的花瓣在 GM82 里等同不摆动；对旧数据/未填完整的情况按默认 200 处理
+    maxRadius = 200;
+    if (radiusSpeed === 0) radiusSpeed = 1;
+  }
+  return { maxRadius, radiusSpeed };
+}
+
+/** 是否存在花瓣探照灯（需要持续重绘其半径变化/旋转预览）。 */
+function hasAnimatedPetalSpotlight() {
+  const lv = state.level;
+  if (!lv) return false;
+  for (const it of lv.items) {
+    if (it.cat === 0 && it.code === 20 && readExtra(0, 20, it.extra || '').isPetal) return true;
+  }
+  return false;
+}
+
+/** 强制卷轴 640×480 视口框（颜色沿用 GM82 预览：半开放=橙，普通=绿） */
+function drawScrollViewportFrame(cx, cy, halfOpen, scale) {
+  const color = halfOpen ? 'rgb(255,150,0)' : 'rgb(60,210,90)';
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5 / scale;
+  ctx.setLineDash([8 / scale, 4 / scale]);
+  ctx.strokeRect(cx - 320, cy - 240, 640, 480);
+  ctx.setLineDash([]);
+  ctx.strokeRect(cx - 319, cy - 239, 638, 478);
+  ctx.restore();
+}
+
 function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
   const scale = state.view.scale;
   const cull = (ex, ey) => ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin;
@@ -7394,15 +7534,7 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
       drawLabel(speedText, ex + 32, ey + 42, PROP_TEXT_FILL, 11);
       const hovered = state.hover.cx === Math.floor(ex / CELL) && state.hover.cy === Math.floor(ey / CELL);
       if (it === state.selected || hovered) {
-        const color = vals.halfOpen ? 'rgb(255,150,0)' : 'rgb(60,210,90)';
-        ctx.save();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.5 / scale;
-        ctx.setLineDash([8 / scale, 4 / scale]);
-        ctx.strokeRect(ex + 16 - 320, ey + 16 - 240, 640, 480);
-        ctx.setLineDash([]);
-        ctx.strokeRect(ex + 16 - 319, ey + 16 - 239, 638, 478);
-        ctx.restore();
+        drawScrollViewportFrame(ex + 16, ey + 16, vals.halfOpen, scale);
       }
     }
     prev = it;
@@ -7455,21 +7587,25 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
       drawLabel(t('goldfly.trackLabel', { count, radius: rad }), ex + 2, ey + 46, PROP_TEXT_FILL, 10);
       continue;
     }
-    // ---- 探照灯 20：轨道圆 + 灯球；花瓣显示最大半径圆 ----
+    // ---- 探照灯 20：轨道圆 + 灯球；花瓣按半径变化速度往返并旋转（GM82 o_roto）----
     if (item.cat === 0 && item.code === 20) {
       const vals = readExtra(0, 20, item.extra || '');
       const rad = Math.max(0, Math.min(999, vals.radius | 0));
       const cx = ex + 16;
       const cy = ey + 16;
       const petal = !!vals.isPetal;
+      const frames = (nowMs() / 1000) * 60;
+      const pp = petal ? petalPreviewParams(vals) : { maxRadius: 0, radiusSpeed: 0 };
+      const curRad = petal ? petalRadiusAt(rad, pp.maxRadius, pp.radiusSpeed, frames) : rad;
+      const ballAngle = petal ? vals.startAngle + (Number(vals.radarSpeed) || 0) * frames : vals.startAngle;
       ctx.save();
-      ctx.strokeStyle = petal ? 'rgba(255,180,80,.85)' : 'rgba(255,240,160,.8)';
+      ctx.strokeStyle = petal ? 'rgba(255,180,80,.9)' : 'rgba(255,240,160,.8)';
       ctx.lineWidth = 1.5 / scale;
       ctx.beginPath();
-      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.arc(cx, cy, curRad, 0, Math.PI * 2);
       ctx.stroke();
       if (petal) {
-        const maxR = Math.max(rad, Math.min(999, vals.maxRadius | 0));
+        const maxR = pp.maxRadius;
         ctx.setLineDash([6 / scale, 4 / scale]);
         ctx.strokeStyle = 'rgba(255,140,60,.7)';
         ctx.beginPath();
@@ -7478,11 +7614,11 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
         ctx.setLineDash([]);
       }
       ctx.restore();
-      const startRad = (vals.startAngle / 360) * Math.PI * 2;
-      const ballX = cx + rad * Math.cos(startRad);
-      const ballY = cy - rad * Math.sin(startRad);
+      const startRad = (ballAngle / 360) * Math.PI * 2;
+      const ballX = cx + curRad * Math.cos(startRad);
+      const ballY = cy - curRad * Math.sin(startRad);
       drawPanoSprite('s_roto', 0, ballX, ballY);
-      drawLabel(petal ? t('spot.petalLabel', { radius: rad, speed: vals.radiusSpeed }) : t('spot.trackLabel', { radius: rad, speed: vals.radarSpeed }), ex + 2, ey + 46, PROP_TEXT_FILL, 10);
+      drawLabel(petal ? t('spot.petalLabel', { radius: rad, speed: pp.radiusSpeed }) : t('spot.trackLabel', { radius: rad, speed: vals.radarSpeed }), ex + 2, ey + 46, PROP_TEXT_FILL, 10);
       continue;
     }
     // ---- 场景控制 33：联动红线 ----
@@ -7924,6 +8060,11 @@ function drawHover(lv) {
     ctx.strokeStyle = colors.accent;
     ctx.lineWidth = 1.5 / scale;
     ctx.strokeRect(targetCx * CELL + 0.5, targetCy * CELL + 0.5, CELL - 1, CELL - 1);
+    // 强制卷轴 23：桌面端悬停画布即按 GM82 预览绘制 640×480 视口框（与放置后的中心一致）
+    if (state.tool.cat === 2 && state.tool.code === 23) {
+      const vals = readExtra(2, 23, pseudo.extra || '');
+      drawScrollViewportFrame(ex + 16, ey + 16, vals.halfOpen, scale);
+    }
   }
 }
 
@@ -8848,6 +8989,7 @@ function loop(now) {
   if (state.accurate) updateAccurateHold(tNow);
   if (state.scrollKeys.size && !state.accurate && !state.modalOpen && !state.regionDrag && !state.panning) applyScrollStep();
   if (state.level && stepBackgroundAnimation(tNow)) requestRender();
+  if (state.level && hasAnimatedPetalSpotlight()) requestRender();
   if (state.level && placeWizardAnimated(state.placeWizard)) requestRender();
   if (state.storageLimitWarn) {
     if (tNow >= state.storageLimitWarn.start + state.storageLimitWarn.duration) state.storageLimitWarn = null;
@@ -8953,7 +9095,7 @@ function itemsInCell(cx, cy) {
   return out;
 }
 
-/* ---- 信息砖文本预览：桌面鼠标悬停 / 选中信息砖工具时单击 ---- */
+/* ---- 信息砖文本 / 场景控制参数预览：桌面鼠标悬停 / 选中对应工具时单击 ---- */
 function infoBrickItemsInCell(cx, cy) {
   return itemsInCell(cx, cy).filter((it) => it.cat === 2 && it.code === 26);
 }
@@ -9194,6 +9336,11 @@ function placeObject(cat, code, cx, cy, opts = {}) {
   }
   if (cat === 2 && code === 26 && !opts.skipInfoPrompt) {
     if (!state.modalOpen) openInfoBrickDialog(cx, cy, { mouseX: opts.mouseX });
+    return null;
+  }
+  // 强制卷轴元件 23：放置前弹出速度输入框（取消则不放置）
+  if (cat === 2 && code === 23 && !opts.skipScrollPrompt) {
+    if (!state.modalOpen) openAutoscrollPlaceDialog(cx, cy, opts);
     return null;
   }
   // 场景控制元件 33：放置前直接弹出参数配置表单（对应 GM8 放置时的四问向导）；取消则不放置
@@ -10181,7 +10328,7 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (state.stroke && state.tool.kind === 'block') {
     paintCell(cx, cy, state.tool.id);
   } else if (state.tool.kind === 'object' && (e.buttons & 1) && !e.altKey && !state.modalOpen
-    && !(state.tool.cat === 2 && state.tool.code === 26)
+    && !(state.tool.cat === 2 && (state.tool.code === 26 || state.tool.code === 23))
     && !(state.tool.cat === 0 && (isStepToolCode(state.tool.code) || state.tool.code === 49))) {
     const drag = beginObjectDrag(e.pointerId);
     placeObject(state.tool.cat, state.tool.code, cx, cy, {
