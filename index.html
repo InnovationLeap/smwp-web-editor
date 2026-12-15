@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261215z">
+<link rel="stylesheet" href="css/app.css?v=20261215af">
 </head>
 <body>
 <header id="topbar">
@@ -84,6 +84,11 @@
   </div>
   <div id="status" class="mono" data-i18n="status.noLevel">未打开关卡</div>
 </header>
+
+<div id="recent-bar" class="recent-bar hidden" role="region" aria-label="最近使用" data-i18n-aria="recent.label">
+  <span class="recent-label" data-i18n="recent.label">最近使用</span>
+  <div id="recent-items" class="recent-items"></div>
+</div>
 
 <main>
   <aside id="left">
@@ -178,7 +183,7 @@
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261215z"></script>
-<script type="module" src="js/app.js?v=20261215z"></script>
+<script src="js/manifest.js?v=20261215af"></script>
+<script type="module" src="js/app.js?v=20261215af"></script>
 </body>
 </html>

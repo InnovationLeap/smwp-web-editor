@@ -9,7 +9,7 @@
  * 行内参数来源：Load_Script_Masta.gml + Save_Script_*.gml 的 string_copy 位置。
  */
 
-import { decodeCoord, encodeCoord } from './level.js';
+import { decodeCoord, encodeCoord, isValidCoordValue } from './level.js';
 
 /** 可作为「普通物件」放置的类别/编号校验（cat 4 通道连接需专用向导与字段，不能走通用放置） */
 export function isValidPlaceableObject(cat, code) {
@@ -68,6 +68,12 @@ export function toStored(cat, code, x, y) {
   if (!objectOffsetCorrected) return [x, y];
   const [dx, dy] = loadOffset(cat, code);
   return [x + dx, y + dy];
+}
+
+/** 编辑器位置换算成保存坐标后，是否仍能被 GM8 的四字符坐标完整保存（-999..61999）。 */
+export function isValidObjectPlacement(cat, code, editorX, editorY) {
+  const [sx, sy] = toStored(cat, code, editorX, editorY);
+  return isValidCoordValue(sx) && isValidCoordValue(sy);
 }
 
 /** 三位物品编号（0 类 -> 001，4 类 -> 4） */

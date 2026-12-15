@@ -28,6 +28,7 @@
   --canvas-plate: rgba(0, 0, 0, .55);
   --font: 'Source Han Sans SC', 'Source Han Sans CN', '思源黑体', 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', sans-serif;
   --mono: var(--font);
+  --recent-h: 0px;
 }
 
 :root[data-theme="light"] {
@@ -182,12 +183,79 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; }
   text-overflow: ellipsis;
 }
 
+/* ---------- recent items bar ---------- */
+body.has-recent { --recent-h: 40px; }
+.recent-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--recent-h);
+  padding: 0 10px;
+  background: linear-gradient(var(--top-1), var(--top-2));
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+  overflow: hidden;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.recent-bar.hidden { display: none; }
+.recent-label { flex: 0 0 auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.recent-items {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.recent-items::-webkit-scrollbar { display: none; }
+.recent-item {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg-input);
+  background-repeat: no-repeat;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: pointer;
+}
+.recent-item:hover { border-color: var(--accent); }
+.recent-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.recent-item img { max-width: 92%; max-height: 92%; image-rendering: pixelated; object-fit: contain; }
+.recent-item.pinned { background-color: var(--bg-elev); }
+.recent-pin {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 11px;
+  height: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--canvas-plate);
+  color: var(--accent);
+  border-bottom-left-radius: 4px;
+  pointer-events: none;
+}
+.recent-pin .ico { width: 8px; height: 8px; stroke-width: 2; }
+.recent-sep { flex: 0 0 auto; width: 1px; height: 20px; margin: 0 2px; background: var(--line); }
+.recent-item .palette-fisharea { position: absolute; width: 64px; height: 64px; transform-origin: top left; pointer-events: none; }
+
 /* ---------- layout ---------- */
 main {
   display: grid;
   grid-template-columns: 306px minmax(0, 1fr) 322px;
-  height: calc(100vh - 48px);
-  height: calc(100dvh - 48px);
+  height: calc(100vh - 48px - var(--recent-h));
+  height: calc(100dvh - 48px - var(--recent-h));
 }
 aside {
   display: flex;
@@ -817,7 +885,7 @@ aside {
 /* ---------- mobile drawers ---------- */
 .backdrop {
   position: fixed;
-  inset: 48px 0 0;
+  inset: calc(48px + var(--recent-h)) 0 0;
   background: rgba(0, 0, 0, .45);
   opacity: 0;
   pointer-events: none;
@@ -842,7 +910,7 @@ aside {
   #stage { grid-column: 2; }
   #left, #right {
     position: fixed;
-    top: 48px;
+    top: calc(48px + var(--recent-h));
     bottom: 0;
     z-index: 35;
     width: var(--left-w);
@@ -934,12 +1002,12 @@ aside {
   .variant-done { display: inline-flex; }
   main {
     grid-template-columns: minmax(0, 1fr);
-    height: calc(100vh - 48px);
-    height: calc(100dvh - 48px);
+    height: calc(100vh - 48px - var(--recent-h));
+    height: calc(100dvh - 48px - var(--recent-h));
   }
   #left, #right {
     position: fixed;
-    top: 48px;
+    top: calc(48px + var(--recent-h));
     bottom: 0;
     z-index: 40;
     width: min(86vw, 360px);

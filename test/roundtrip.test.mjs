@@ -9,11 +9,12 @@ import {
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
+import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, isValidObjectPlacement, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
 import { shouldCommitTouchIntent, isFineTouchPlacement, touchLoupeWorldSize } from '../js/touch.js';
+import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, toggleRecentPin, recentEntryMatchesTool } from '../js/recent.js';
 import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue } from '../js/stepwizard.js';
 import { detectMobilePlatform } from '../js/platform.js';
 import { AUTOPAIR_GROUPS, AUTOPAIR_CHECKS, autopairCheckFor, autopairChoiceValid, autopairPlan } from '../js/autopair.js';
@@ -513,12 +514,11 @@ test('精细摆放：工具范围与触摸放大镜窗口', () => {
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block }), true);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'eraser' } }), true);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 0, code: 1 } }), true);
-  // 区域/通道/选区/平移保留原来的拖动、拖动框和双指手势
-  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 0, code: 40 } }), false);
-  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 0, code: 41 } }), false);
-  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 2, code: 34 } }), false);
-  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 2, code: 32 }, fluidType: 2 }), false);
-  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 2, code: 32 }, fluidType: 1 }), true);
+  // 区域物件也进入精细模式（由两次松手完成起点和尾部）；通道/选区/平移保留原手势
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 0, code: 40 } }), true);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 0, code: 41 } }), true);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 2, code: 34 } }), true);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 2, code: 32 } }), true);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'pipe' } }), false);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, panMode: true }), false);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, selectionActive: true }), false);
@@ -528,6 +528,50 @@ test('精细摆放：工具范围与触摸放大镜窗口', () => {
   assert.ok(Math.abs(touchLoupeWorldSize({ scale: 1 }) - (128 / 48) * 32) < 1e-9);
   assert.ok(Math.abs(touchLoupeWorldSize({ scale: 2 }) - (128 / 96) * 32) < 1e-9);
   assert.equal(touchLoupeWorldSize({ scale: 4 }), 32);
+});
+
+test('最近使用列表：去重、容量、固定与桥类型区分', () => {
+  const bridge = (type) => ({ kind: 'object', cat: 2, code: 25, bridgeType: type });
+  assert.notEqual(recentEntryKey(bridge(0)), recentEntryKey(bridge(1)));
+  assert.equal(recentEntryKey({ kind: 'block', id: 1 }), 'b:1');
+  assert.equal(recentEntryKey({ kind: 'pipe' }), 'p:pipe');
+
+  // 近期列表保持 10 条并去重，重复使用会提到最前
+  let recent = [];
+  let pinned = [];
+  for (let i = 0; i < RECENT_LIMIT + 2; i++) {
+    const result = recordRecentUsage({ recent, pinned, entry: { kind: 'block', id: i + 1 } });
+    recent = result.recent;
+    pinned = result.pinned;
+  }
+  assert.equal(recent.length, RECENT_LIMIT);
+  assert.equal(recent[0].id, RECENT_LIMIT + 2);
+  const reused = recordRecentUsage({ recent, pinned, entry: { kind: 'block', id: 5 } });
+  assert.equal(reused.recent[0].id, 5);
+  assert.equal(reused.recent.length, RECENT_LIMIT);
+
+  // 固定后离开近期列表，且不会因继续使用重新进入；取消固定回到最前
+  const pinResult = toggleRecentPin({ recent: reused.recent, pinned: reused.pinned, entry: { kind: 'block', id: 5 } });
+  assert.equal(pinResult.pinnedNow, true);
+  assert.equal(pinResult.pinned.length, 1);
+  assert.equal(pinResult.recent.some((e) => e.id === 5), false);
+  const stillPinned = recordRecentUsage({ recent: pinResult.recent, pinned: pinResult.pinned, entry: { kind: 'block', id: 5 } });
+  assert.equal(stillPinned.changed, false);
+  const unpinResult = toggleRecentPin({ recent: pinResult.recent, pinned: pinResult.pinned, entry: { kind: 'block', id: 5 } });
+  assert.equal(unpinResult.pinnedNow, false);
+  assert.equal(unpinResult.recent[0].id, 5);
+
+  // 载入时去除重复与无效对象，且固定项优先于同名近期项
+  const normalized = normalizeRecentState({
+    pinned: [{ kind: 'block', id: 1 }, { kind: 'block', id: 1 }],
+    recent: [{ kind: 'block', id: 1 }, { kind: 'block', id: 2 }, { kind: 'block', id: 2 }, { kind: 'object', cat: 0, code: 999 }],
+  }, { isValidObject: (cat, code) => code < 999 });
+  assert.deepEqual(normalized.pinned, [{ kind: 'block', id: 1 }]);
+  assert.deepEqual(normalized.recent, [{ kind: 'block', id: 2 }]);
+
+  assert.equal(recentEntryMatchesTool(bridge(2), { kind: 'object', cat: 2, code: 25 }, 2), true);
+  assert.equal(recentEntryMatchesTool(bridge(2), { kind: 'object', cat: 2, code: 25 }, 3), false);
+  assert.equal(recentEntryMatchesTool({ kind: 'pipe' }, { kind: 'pipe' }), true);
 });
 
 test('探照灯 / 金飞龟 / 跳乌龟分步放置的几何与参数边界', () => {
@@ -1083,4 +1127,17 @@ test('SET-07 快捷键配置：默认键位、冲突检测、保留键拒绝与�
   const conflicts = listBindingConflicts(dup);
   assert.equal(conflicts.length, 1);
   assert.deepEqual(conflicts[0].actions.sort(), ['accurateMove', 'grid']);
+});
+
+test('物件放置：保存坐标不能超出 GM8 四字符范围 -999..61999', () => {
+  // 敌人 1 的坐标补正为 [16,16]：编辑器坐标 -1000 保存为 -984，仍合法
+  assert.equal(isValidObjectPlacement(0, 1, -1000, 0), true);
+  assert.equal(isValidObjectPlacement(0, 1, -1016, 0), false);
+  assert.equal(isValidObjectPlacement(0, 1, 320, -1015), true);
+  assert.equal(isValidObjectPlacement(0, 1, 320, -1016), false);
+  // 无偏移物件直接受 -999..61999 限制
+  assert.equal(isValidObjectPlacement(1, 1, -999, -999), true);
+  assert.equal(isValidObjectPlacement(1, 1, -1000, 0), false);
+  assert.equal(isValidObjectPlacement(0, 1, 61983, 0), true);
+  assert.equal(isValidObjectPlacement(0, 1, 61984, 0), false);
 });

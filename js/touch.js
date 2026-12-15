@@ -21,23 +21,18 @@ export function shouldCommitTouchIntent(intent, {
 
 /**
  * 精细摆放是否作用于当前工具。
- * 方块笔刷（含自动配对）、橡皮擦和单点物件都改为松手确认；
- * 通道、区域（鱼/镜头/流体区域）、选区和平移仍使用各自的手势。
+ * 方块笔刷（含自动配对）、橡皮擦和物件都改为松手确认；
+ * 区域物件在精细模式下使用两次松手（起点、尾部）完成；通道/选区/平移仍使用各自的手势。
  */
 export function isFineTouchPlacement({
   mode,
   tool,
   panMode = false,
   selectionActive = false,
-  fluidType = 0,
 } = {}) {
   if (mode !== 'fine' || panMode || selectionActive || !tool) return false;
   if (tool.kind === 'block' || tool.kind === 'eraser') return true;
-  if (tool.kind !== 'object') return false;
-  if (tool.cat === 0 && (tool.code === 40 || tool.code === 41)) return false;
-  if (tool.cat === 2 && tool.code === 34) return false;
-  if (tool.cat === 2 && tool.code === 32 && Number(fluidType) === 2) return false;
-  return true;
+  return tool.kind === 'object';
 }
 
 /**
