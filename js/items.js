@@ -208,6 +208,18 @@ export function iconFor(cat, code, opts = {}) {
       const type = Math.max(0, Math.min(2, Math.trunc(Number(opts.solidType)) || 0));
       return { bank: 's_ledge', frame: type, ax: 0, ay: 0, alpha: 0.45 };
     }
+    // 流体控制 32：类型 0/1（可复用/一次性）是 s_waterchanger 砖块（熔岩时用 +2 红帧）；
+    // 类型 2（区域型）的起点是区域标识 s_waterbegin（终点 s_waterend 由区域叠加层绘制）
+    if (code === 32) {
+      const fluidType = Math.max(0, Math.min(2, Math.trunc(Number(opts.fluidType ?? opts.type)) || 0));
+      if (fluidType === 2 && has('s_waterbegin')) {
+        return { bank: 's_waterbegin', frame: 0, ax: 0, ay: 0, alpha: 1 };
+      }
+      if (has('s_waterchanger')) {
+        const lava = opts.lava ? 1 : 0;
+        return { bank: 's_waterchanger', frame: Math.min(3, fluidType + 2 * lava), ax: 0, ay: 0, alpha: 1 };
+      }
+    }
     const table = {
       17: ['s_markersbank2', 0, 0, 32, 1],
       18: ['s_markersbank3', 0, 0, 0, 0.45],
@@ -220,7 +232,6 @@ export function iconFor(cat, code, opts = {}) {
       25: ['s_platforms', 0, 0, 0, 1],
       26: ['s_pointblock5', 0, 0, 0, 1],
       30: ['s_ice', 0, 0, 0, 0.8],
-      32: ['s_waterchanger', 0, 0, 0, 1],
       33: ['s_bgmchange', 0, 0, 0, 1],
       34: ['s_camerabegin', 0, 0, 0, 1],
     };

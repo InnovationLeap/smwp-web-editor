@@ -617,6 +617,18 @@ aside {
   box-shadow: 0 12px 40px var(--shadow);
 }
 .modal-card.wide { width: min(840px, 96vw); }
+.modal-card.raw-level-card { width: min(1100px, 96vw); }
+.raw-level-editor {
+  width: 100%;
+  min-height: 56vh;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
 .modal-card h3 { margin: 0 0 10px; font-size: 14px; }
 .modal-card .modal-text { margin: 6px 0 4px; line-height: 1.6; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }

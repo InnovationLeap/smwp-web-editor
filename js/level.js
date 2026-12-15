@@ -982,11 +982,32 @@ const CAT_I18N = {
   en: { 0: 'Enemies', 1: 'Scenery', 2: 'Marks', 3: 'Bonus', 4: 'Pipe connections', 6: 'Generators' },
 };
 
-/** {key, vars} -> 本地化文本；也接受直接传入字符串 */
-export function formatIssue(issue, lang = 'zh') {
+/** 代码显示关闭时使用的体检文案（不暴露物品/标记编号） */
+const CHECK_NOCODE_I18N = {
+  zh: {
+    'check.negativeCoord': '{catLabel}坐标含负数 ({x},{y})',
+    'check.outOfBounds': '{catLabel}在关卡范围外 ({x},{y})',
+    'check.overlap': '{catLabel}在 ({x},{y}) 重叠 {n} 个',
+    'check.noStart': '缺少起始点',
+    'check.noExit': '缺少通关器',
+  },
+  en: {
+    'check.negativeCoord': '{catLabel} has negative coordinates ({x},{y})',
+    'check.outOfBounds': '{catLabel} is outside the level bounds ({x},{y})',
+    'check.overlap': '{catLabel} overlaps {n} at ({x},{y})',
+    'check.noStart': 'Missing start point',
+    'check.noExit': 'Missing level exit',
+  },
+};
+
+/** {key, vars} -> 本地化文本；也接受直接传入字符串。opts.showCode=false 时省略物品/标记编号 */
+export function formatIssue(issue, lang = 'zh', opts = {}) {
   if (typeof issue === 'string') return issue;
   const table = CHECK_I18N[lang] || CHECK_I18N.zh;
-  const tpl = table[issue.key] ?? CHECK_I18N.zh[issue.key] ?? issue.key;
+  const noCode = CHECK_NOCODE_I18N[lang] || CHECK_NOCODE_I18N.zh;
+  const showCode = opts.showCode !== false;
+  const baseTpl = table[issue.key] ?? CHECK_I18N.zh[issue.key] ?? issue.key;
+  const tpl = (!showCode && noCode[issue.key]) || baseTpl;
   const vars = { ...(issue.vars || {}) };
   if (vars.cat != null) {
     const cats = CAT_I18N[lang] || CAT_I18N.zh;

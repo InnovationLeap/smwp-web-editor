@@ -5,7 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {
   Level, decodeCoord, encodeCoord, decodeBlockPair, encodeBlock,
-  decodeLevelFile, encodeLevelFile, validateLevel, CURRENT_VERSION,
+  decodeLevelFile, encodeLevelFile, validateLevel, formatIssue, CURRENT_VERSION,
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
@@ -1287,4 +1287,20 @@ test('摆放镜头过渡使用三次缓动插值', () => {
   assert.deepEqual(interpolateCubic({ x: 0, y: 100 }, { x: 200, y: -100 }, 0), { x: 0, y: 100 });
   assert.deepEqual(interpolateCubic({ x: 0, y: 100 }, { x: 200, y: -100 }, 0.5), { x: 100, y: 0 });
   assert.deepEqual(interpolateCubic({ x: 0, y: 100 }, { x: 200, y: -100 }, 1), { x: 200, y: -100 });
+});
+
+test('代码显示关闭时体检消息不暴露物品/标记编号', () => {
+  const overlap = { key: 'check.overlap', vars: { cat: 2, code: '233', x: 96, y: 128, n: 2 } };
+  assert.ok(formatIssue(overlap, 'zh', { showCode: true }).includes('233'));
+  assert.ok(formatIssue(overlap, 'en', { showCode: true }).includes('233'));
+  const zh = formatIssue(overlap, 'zh', { showCode: false });
+  assert.ok(!zh.includes('233'));
+  assert.ok(zh.includes('重叠'));
+  const en = formatIssue(overlap, 'en', { showCode: false });
+  assert.ok(!en.includes('233'));
+  assert.ok(en.includes('overlaps'));
+  // 默认保持旧行为（显示编号）；缺起始点/通关器时不再附带标记编号
+  assert.ok(formatIssue(overlap, 'zh').includes('233'));
+  assert.equal(formatIssue({ key: 'check.noStart' }, 'zh', { showCode: false }), '缺少起始点');
+  assert.equal(formatIssue({ key: 'check.noExit' }, 'en', { showCode: false }), 'Missing level exit');
 });

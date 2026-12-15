@@ -856,7 +856,7 @@ function autoLinkedValue(lv, item) {
 
 function openSceneControlDialog(item, opts = {}) {
   const lv = state.level;
-  if (!lv || !item || item.cat !== 2 || item.code !== 33) { toast(t('scene.selectFirst'), true); return; }
+  if (!lv || !item || item.cat !== 2 || item.code !== 33) { toast(t(state.showCode ? 'scene.selectFirst' : 'scene.selectFirstNoCode'), true); return; }
   const values = readExtra(2, 33, item.extra);
   const body = document.createElement('div');
   const hint = document.createElement('p');
@@ -909,15 +909,15 @@ function openSceneControlDialog(item, opts = {}) {
       bgmSeen.add(e.id);
       const o = document.createElement('option');
       o.value = String(e.id);
-      o.textContent = `${e.title} (#${e.id})`;
+      o.textContent = e.title + (state.showCode ? ` (#${e.id})` : '');
       group.appendChild(o);
     }
     bgmSelect.appendChild(group);
   }
   const bgmExtras = [];
   const noMusicId = Number(MANIFEST.bgmNoMusic) || 600;
-  if (!bgmSeen.has(noMusicId)) bgmExtras.push({ value: noMusicId, label: t('bgm.noMusic') });
-  if (values.bgmId && !bgmSeen.has(values.bgmId)) bgmExtras.push({ value: values.bgmId, label: '#' + values.bgmId });
+  if (!bgmSeen.has(noMusicId)) bgmExtras.push({ value: noMusicId, label: t(state.showCode ? 'bgm.noMusic' : 'bgm.noMusicNoCode') });
+  if (values.bgmId && !bgmSeen.has(values.bgmId)) bgmExtras.push({ value: values.bgmId, label: state.showCode ? '#' + values.bgmId : t('bgm.unknownTrack') });
   if (bgmExtras.length) {
     const group = document.createElement('optgroup');
     group.label = t('scene.bgmOther');
@@ -933,7 +933,7 @@ function openSceneControlDialog(item, opts = {}) {
   const bgpCheck = addCheck('scene-bgp-change', 'scene.bgpChange', values.bgpChange);
   const bgpOptions = [];
   for (let id = 1; id <= 33; id++) {
-    if (MANIFEST.bgTable && MANIFEST.bgTable[String(id)]) bgpOptions.push({ value: id, label: bgDisplayName(id) + ' (#' + id + ')' });
+    if (MANIFEST.bgTable && MANIFEST.bgTable[String(id)]) bgpOptions.push({ value: id, label: bgDisplayName(id) + (state.showCode ? ' (#' + id + ')' : '') });
   }
   if (values.bgpId > 0 && !bgpOptions.some((o) => o.value === values.bgpId)) bgpOptions.push({ value: values.bgpId, label: '#' + values.bgpId });
   const bgpSelect = addSelect('scene-bgp-id', 'scene.bgpId', bgpOptions);
@@ -1847,10 +1847,15 @@ function updateImitatorUI() {
   if (canvas) canvas.classList.toggle('imitator-mode', on);
   const badge = $('#imitator-badge');
   if (badge) badge.classList.toggle('hidden', !on);
+  const badgeLabel = $('#imitator-badge-label');
+  if (badgeLabel) badgeLabel.textContent = t(state.showCode ? 'imitator.badge' : 'imitator.badgeNoCode');
   const input = $('#imitator-block-input');
   if (input && on && document.activeElement !== input) input.value = String(currentImitatorBlock());
   const btn = $('#btn-imitator');
-  if (btn) btn.classList.toggle('active', on);
+  if (btn) {
+    btn.classList.toggle('active', on);
+    btn.title = tMobile(state.showCode ? 'btn.imitatorHint' : 'btn.imitatorHintNoCode');
+  }
 }
 
 function setImitatorBlock(id) {
@@ -2079,16 +2084,24 @@ function loadShowCodePref() {
 function setShowCode(on) {
   state.showCode = !!on;
   try { localStorage.setItem(SHOW_CODE_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+  hideInfoPreview();
   renderPalette();
   renderRecentBar();
   buildItemPane();
+  buildLevelPane();
+  refreshCheck();
+  updateImitatorUI();
+  const solidBox = $('#ed-solid');
+  const solidRow = solidBox && solidBox.closest ? solidBox.closest('label') : null;
+  if (solidRow) solidRow.title = t(state.showCode ? 'editor.showSolidHint' : 'editor.showSolidHintNoCode');
+  updateStatus();
 }
 
 /** 物品名称显示：关闭代码时只显示名称，开启时显示 名称（编号） */
 function itemDisplayName(cat, code, withCode = state.showCode) {
   const name = itemName(cat, code);
   const label = codeLabel(cat, code);
-  if (!name) return label;
+  if (!name) return withCode ? label : t('item.noName');
   if (!withCode) return name;
   return getLang() === 'zh' ? `${name}（${label}）` : `${name} (${label})`;
 }
@@ -2096,7 +2109,7 @@ function itemDisplayName(cat, code, withCode = state.showCode) {
 function blockDisplayName(id, withCode = state.showCode) {
   const info = MANIFEST.blockCells[String(id)];
   const label = info && info.label;
-  if (!label) return String(id);
+  if (!label) return withCode ? String(id) : t('item.noName');
   if (!withCode) return label;
   return getLang() === 'zh' ? `${label}（${id}）` : `${label} (${id})`;
 }
@@ -3492,7 +3505,12 @@ function applyObjectPaletteIcon(cell, cat, code, cellSize, {
     applyFishAreaPaletteIcon(cell, code, cellSize);
     return;
   }
-  const icon = iconFor(cat, code, { palette: true, assist: state.colorAssist, ...currentVariantValues(cat, code) });
+  const icon = iconFor(cat, code, {
+    palette: true,
+    assist: state.colorAssist,
+    lava: state.level && state.level.getSetting('lava', 0) ? 1 : 0,
+    ...currentVariantValues(cat, code),
+  });
   if (!icon) {
     cell.innerHTML = `<span class="empty">${showCode ? code : ''}</span>`;
     return;
@@ -3982,7 +4000,7 @@ function renderPalette() {
       const bulb = document.createElement('span');
       bulb.className = 'light-bulb' + (on ? ' on' : '');
       bulb.dataset.bit = String(lightBit);
-      bulb.title = tMobile('light.bulbTitle', { bit: lightBit, state: on ? t('light.on') : t('light.off') });
+      bulb.title = tMobile(state.showCode ? 'light.bulbTitle' : 'light.bulbTitleNoCode', { bit: lightBit, state: on ? t('light.on') : t('light.off') });
       bulb.setAttribute('role', 'button');
       bulb.onclick = (e) => { e.preventDefault(); e.stopPropagation(); toggleLightBit(lightBit); };
       bulb.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); toggleLightBit(lightBit); };
@@ -4082,10 +4100,119 @@ function toggleLightBit(bit) {
     renderPalette();
     buildLevelPane();
   };
-  pushCommand(t('cmd.light', { bit: n }), () => apply(oldSnap), () => apply(newSnap));
+  pushCommand(t(state.showCode ? 'cmd.light' : 'cmd.lightNoCode', { bit: n }), () => apply(oldSnap), () => apply(newSnap));
   apply(newSnap);
   const on = next[n - 1] === '1';
-  toast(t('light.toggled', { bit: n, state: on ? t('light.on') : t('light.off') }));
+  toast(t(state.showCode ? 'light.toggled' : 'light.toggledNoCode', { bit: n, state: on ? t('light.on') : t('light.off') }));
+}
+
+/** 用编辑后的关卡文本解析结果替换当前关卡并刷新界面（同重新读档；保留文件名与编码设置）。 */
+function applyLevelFromEditedText(level) {
+  cancelPendingClick();
+  clearScenePreview();
+  state.level = level;
+  level.encoding = state.encoding;
+  level.dirty = true;
+  state.selected = null;
+  state.undo = [];
+  state.redo = [];
+  state.tool = { kind: 'block', id: 1 };
+  state.hover = { cx: -1, cy: -1 };
+  state.hoverActive = false;
+  state.lastPointerDown = null;
+  state.suppressClick = false;
+  state.pipeWizard = null;
+  state.accurate = null;
+  state.regionDrag = null;
+  state.flameWizard = null;
+  state.placeWizard = null;
+  state.objectDrag = null;
+  renderPlaceWizardPanel();
+  state.scenePreview = null;
+  state.itemDrag = null;
+  state.eHeld = false;
+  resetSelectionState();
+  state.scrollKeys.clear();
+  state.waterKeys.clear();
+  clearTimeout(state.waterCommitTimer);
+  state.waterSession = null;
+  state.deleteMode = false;
+  state.toolReadyAt = 0;
+  state.toolVariant = {};
+  state.cpIndex = -1;
+  state.middleClick = null;
+  state.bgAnim = { cloudDrift: 0, waterAlpha: 1, tick: 0, lastTs: 0, lastBid: -1 };
+  if ($('#hint')) $('#hint').classList.add('hidden');
+  fitView();
+  buildLevelPane();
+  buildItemPane();
+  renderPalette();
+  refreshCheck();
+  updateUndoButtons();
+  updateStatus();
+  updateDeleteModeUI();
+  updateImitatorUI();
+  requestRender();
+  toast(t('level.codeApplied'));
+}
+
+/** 关卡面板「编辑关卡代码」：查看/直接编辑关卡文本，确定后重新解析并读取。 */
+function openLevelCodeDialog() {
+  const prev = state.level;
+  if (!prev) return;
+  const body = document.createElement('div');
+  const hint = document.createElement('p');
+  hint.className = 'readout';
+  hint.textContent = t('level.codeHint');
+  body.appendChild(hint);
+  const ta = document.createElement('textarea');
+  ta.id = 'level-code-editor';
+  ta.className = 'raw-level-editor';
+  ta.spellcheck = false;
+  ta.wrap = 'off';
+  ta.setAttribute('aria-label', t('level.editCode'));
+  ta.value = prev.serialize();
+  body.appendChild(ta);
+  const err = document.createElement('p');
+  err.id = 'level-code-error';
+  err.className = 'warn-text';
+  err.setAttribute('role', 'alert');
+  err.hidden = true;
+  body.appendChild(err);
+  const modal = openModal({
+    title: t('level.editCode'),
+    body,
+    wide: true,
+    actions: [
+      { label: t('ui.cancel') },
+      {
+        label: t('ui.ok'),
+        kind: 'primary',
+        id: 'btn-level-code-ok',
+        onClick: () => {
+          const current = state.level;
+          if (!current) return true;
+          // DOM textarea 会把换行规范成 LF；若当前关卡原本是 CRLF，写入时还原，避免保存时改掉换行风格
+          let text = ta.value.replace(/\r\n/g, '\n');
+          if (current.newline === '\r\n') text = text.replace(/\n/g, '\r\n');
+          let parsed;
+          try {
+            parsed = Level.parse(text, state.fileName || current.fileName || '');
+          } catch (e) {
+            err.hidden = false;
+            err.textContent = t('level.codeParseFailed', { msg: e.message });
+            toast(err.textContent, true);
+            try { ta.focus(); } catch { /* ignore */ }
+            return false;
+          }
+          if (text === current.serialize()) return true;
+          applyLevelFromEditedText(parsed);
+          return true;
+        },
+      },
+    ],
+  });
+  try { modal.root.querySelector('.modal-card').classList.add('raw-level-card'); } catch { /* ignore */ }
 }
 
 function buildLevelPane() {
@@ -4272,25 +4399,27 @@ function buildLevelPane() {
 
   const lightSec = document.createElement('div');
   lightSec.className = 'section';
-  lightSec.innerHTML = '<h3>' + t('light.title') + '</h3>';
+  lightSec.innerHTML = '<h3>' + t(state.showCode ? 'light.title' : 'light.titleNoCode') + '</h3>';
   const lightHint = document.createElement('div');
   lightHint.className = 'readout';
-  lightHint.textContent = tMobile('light.hint');
+  lightHint.textContent = tMobile(state.showCode ? 'light.hint' : 'light.hintNoCode');
   lightSec.appendChild(lightHint);
   const lightStr = getLightString();
   const lightSummary = document.createElement('div');
   lightSummary.className = 'readout';
   lightSummary.id = 'light-summary';
-  lightSummary.textContent = t('light.summary', { on: countLitBits(lightStr) });
+  lightSummary.textContent = t(state.showCode ? 'light.summary' : 'light.summaryNoCode', { on: countLitBits(lightStr) });
   lightSec.appendChild(lightSummary);
-  const lightRaw = document.createElement('input');
-  lightRaw.type = 'text';
-  lightRaw.readOnly = true;
-  lightRaw.className = 'mono light-object-string';
-  lightRaw.id = 'light-object-string';
-  lightRaw.value = lightStr;
-  lightRaw.title = t('light.object');
-  lightSec.appendChild(lightRaw);
+  if (state.showCode) {
+    const lightRaw = document.createElement('input');
+    lightRaw.type = 'text';
+    lightRaw.readOnly = true;
+    lightRaw.className = 'mono light-object-string';
+    lightRaw.id = 'light-object-string';
+    lightRaw.value = lightStr;
+    lightRaw.title = t('light.object');
+    lightSec.appendChild(lightRaw);
+  }
   for (const { bit, labelKey } of EXTRA_LIGHT_BITS) {
     const row = document.createElement('label');
     row.className = 'chk';
@@ -4300,10 +4429,22 @@ function buildLevelPane() {
     box.checked = lightStr.charAt(bit - 1) === '1';
     box.onchange = () => toggleLightBit(bit);
     row.appendChild(box);
-    row.appendChild(document.createTextNode(t(labelKey) + ' (' + bit + ')'));
+    row.appendChild(document.createTextNode(t(labelKey) + (state.showCode ? ' (' + bit + ')' : '')));
     lightSec.appendChild(row);
   }
   pane.appendChild(lightSec);
+
+  const codeSec = document.createElement('div');
+  codeSec.className = 'section';
+  const codeBtn = document.createElement('button');
+  codeBtn.id = 'btn-edit-level-code';
+  codeBtn.type = 'button';
+  codeBtn.textContent = t('level.editCode');
+  codeBtn.title = t('level.codeHint');
+  codeBtn.style.width = '100%';
+  codeBtn.onclick = openLevelCodeDialog;
+  codeSec.appendChild(codeBtn);
+  pane.appendChild(codeSec);
 
   const exportSec = document.createElement('div');
   exportSec.className = 'section';
@@ -4350,7 +4491,17 @@ function buildEditorPane() {
     langSelect.appendChild(opt);
   }
   langSelect.value = getLang();
-  langSelect.onchange = () => setLang(langSelect.value);
+  langSelect.onchange = () => {
+    hideInfoPreview();
+    setLang(langSelect.value);
+    buildLevelPane();
+    buildItemPane();
+    renderPalette();
+    renderRecentBar();
+    refreshCheck();
+    updateImitatorUI();
+    updateStatus();
+  };
   langRow.appendChild(langSelect);
   look.appendChild(langRow);
   pane.appendChild(look);
@@ -4391,7 +4542,7 @@ function buildEditorPane() {
   display.appendChild(codeRow);
   const solidRow = document.createElement('label');
   solidRow.className = 'chk';
-  solidRow.title = t('editor.showSolidHint');
+  solidRow.title = t(state.showCode ? 'editor.showSolidHint' : 'editor.showSolidHintNoCode');
   const solidBox = document.createElement('input');
   solidBox.type = 'checkbox';
   solidBox.id = 'ed-solid';
@@ -5043,6 +5194,9 @@ function openFluidPlaceDialog() {
         if (!Number.isInteger(target) || target < -64 || target > 61999) { showWarn(t('toast.fluidTargetRange')); return false; }
         if (!Number.isInteger(velocity) || velocity < 0 || velocity > 9) { showWarn(t('toast.fluidVelocityRange')); return false; }
         state.fluidPlace = { type, target, velocity };
+        renderPalette();
+        renderVariantBar();
+        requestRender();
         toast(t('fluidSetup.saved', { type: t('xf.fluidType' + type) }));
         return true;
       },
@@ -5362,9 +5516,9 @@ function openBackgroundPicker() {
         }
         const label = document.createElement('span');
         label.className = 'bg-card-label';
-        label.textContent = bgDisplayName(id) + ' (#' + id + ')';
+        label.textContent = bgDisplayName(id) + (state.showCode ? ' (#' + id + ')' : '');
         card.appendChild(label);
-        card.title = bgDisplayName(id) + ' #' + id;
+        card.title = bgDisplayName(id) + (state.showCode ? ' #' + id : '');
         drawBackgroundThumb(canvas, id).catch(() => {});
         card.onclick = () => {
           modal.close();
@@ -5580,7 +5734,7 @@ async function openBgmPicker() {
       state.customMusic = { pack, tracks };
       customPage = 0;
       render();
-      toast(t('bgm.loaded', { n: tracks.length, pack }));
+      toast(t(state.showCode ? 'bgm.loaded' : 'bgm.loadedNoCode', { n: tracks.length, pack }));
     } catch (err) {
       console.error(err);
       toast(t('bgm.loadFailed', { msg: err.message }), true);
@@ -5723,7 +5877,7 @@ async function openBgmPicker() {
       state.bgmIdleText = t('bgm.noBuiltin');
       const entries = pages[String(page)] || [];
       for (const e of entries) {
-        const label = e.title + '  #' + e.id;
+        const label = e.title + (state.showCode ? '  #' + e.id : '');
         listEl.appendChild(makeTrackButton(label, e.id, null, e.title, false));
       }
     }
@@ -5732,7 +5886,7 @@ async function openBgmPicker() {
 
   const actions = [
     {
-      label: t('bgm.noMusic'),
+      label: t(state.showCode ? 'bgm.noMusic' : 'bgm.noMusicNoCode'),
       onClick: () => { cleanup(); selectBgm(noMusicId); },
     },
     { label: t('ui.cancel'), onClick: () => cleanup() },
@@ -6322,10 +6476,10 @@ function renderCheck() {
   pane.appendChild(summary);
   const list = document.createElement('ul');
   list.className = 'notes';
-  for (const msg of result.errors) list.appendChild(note(formatIssue(msg, getLang()), 'error'));
-  for (const msg of result.warns) list.appendChild(note(formatIssue(msg, getLang()), 'warn'));
-  for (const msg of warnings) list.appendChild(note(formatIssue(msg, getLang()), 'warn'));
-  for (const msg of result.info) list.appendChild(note(formatIssue(msg, getLang()), 'info'));
+    for (const msg of result.errors) list.appendChild(note(formatIssue(msg, getLang(), { showCode: state.showCode }), 'error'));
+    for (const msg of result.warns) list.appendChild(note(formatIssue(msg, getLang(), { showCode: state.showCode }), 'warn'));
+    for (const msg of warnings) list.appendChild(note(formatIssue(msg, getLang(), { showCode: state.showCode }), 'warn'));
+    for (const msg of result.info) list.appendChild(note(formatIssue(msg, getLang(), { showCode: state.showCode }), 'info'));
   pane.appendChild(list);
 }
 
@@ -6754,6 +6908,9 @@ function drawRegionOverlays(lv, vx, vy, viewW, viewH, margin) {
       const h = regionHandleRect(item);
       if (!h) continue;
       ctx.save();
+      // GM82 o_edmarkerblock case 32：区域型先铺半透明蓝色区域
+      ctx.fillStyle = 'rgba(0, 0, 255, 0.2)';
+      ctx.fillRect(ex, ey, h.endX - ex, h.endY - ey);
       ctx.lineWidth = 1 / scale;
       ctx.strokeStyle = 'rgb(64,64,255)';
       ctx.strokeRect(ex + 0.5, ey + 0.5, h.endX - ex - 1, h.endY - ey - 1);
@@ -7341,6 +7498,12 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
         ctx.stroke();
         ctx.restore();
       }
+      continue;
+    }
+    // ---- 流体控制 32：三种类型都显示 目标高度 + 速度 参数标签 ----
+    if (item.cat === 2 && item.code === 32) {
+      const vals = readExtra(2, 32, item.extra || '');
+      drawLabel(t('fluid.controlLabel', { target: vals.target, velocity: vals.velocity }), ex + 2, ey + 46, PROP_TEXT_FILL, 10);
     }
   }
 }
@@ -7437,6 +7600,10 @@ function drawObjectIcon(item, ex, ey, alphaOverride) {
   if (item.cat === 2 && code === 31) {
     iconOpts.solidType = readExtra(2, 31, item.extra || '').solidType;
   }
+  if (item.cat === 2 && code === 32) {
+    iconOpts.fluidType = readExtra(2, 32, item.extra || '').type;
+    iconOpts.lava = state.level && state.level.getSetting('lava', 0) ? 1 : 0;
+  }
   const icon = iconFor(item.cat, code, iconOpts);
   if (!icon) return false;
   const img = getImage(icon.bank, icon.frame);
@@ -7464,7 +7631,7 @@ function drawPlaceholder(item, ex, ey, alpha) {
   ctx.font = `bold 10px ${UI_FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(codeLabel(item.cat, item.code), Math.floor(ex / CELL) * CELL + 16, Math.floor(ey / CELL) * CELL + 16);
+  if (state.showCode) ctx.fillText(codeLabel(item.cat, item.code), Math.floor(ex / CELL) * CELL + 16, Math.floor(ey / CELL) * CELL + 16);
   ctx.globalAlpha = 1;
 }
 
@@ -7531,7 +7698,9 @@ function syncAutopairUI() {
   bar.innerHTML = '';
   const label = document.createElement('span');
   label.className = 'ap-label';
-  label.textContent = t('autopair.bar', { id: state.tool.id, name: blockDisplayName(state.tool.id) });
+  label.textContent = state.showCode
+    ? t('autopair.bar', { id: state.tool.id, name: blockDisplayName(state.tool.id) })
+    : t('autopair.barNoCode', { name: blockDisplayName(state.tool.id) });
   bar.appendChild(label);
   const addBtn = (choice, title, cells) => {
     const b = document.createElement('button');
@@ -7555,7 +7724,9 @@ function syncAutopairUI() {
       state.autopairChoice = choice;
       syncAutopairUI();
       requestRender();
-      toast(t(choice ? 'autopair.chooseGroup' : 'autopair.chooseSingle', { id: choice }));
+      toast(choice
+        ? t(state.showCode ? 'autopair.chooseGroup' : 'autopair.chooseGroupNoCode', { id: choice })
+        : t('autopair.chooseSingle'));
     };
     bar.appendChild(b);
   };
@@ -7565,7 +7736,7 @@ function syncAutopairUI() {
     const g = AUTOPAIR_GROUPS[String(choice)];
     if (!g) continue;
     const detail = g.cells.map(([dx, dy, id]) => `(${dx},${dy}) ${blockDisplayName(id)}`).join(' / ');
-    addBtn(choice, t('autopair.group', { id: choice }) + ' — ' + detail, g.cells);
+    addBtn(choice, t(state.showCode ? 'autopair.group' : 'autopair.groupNoCode', { id: choice }) + ' — ' + detail, g.cells);
   }
 }
 
@@ -7646,7 +7817,7 @@ function finishAutopairDrag() {
   pushCommand(t('cmd.autopair', { id: drag.groupId }), () => apply('old'), () => apply('new'));
   afterMutation();
   if (drag.count > 1) toast(t('autopair.placedDrag', { count: drag.count }));
-  else toast(t('autopair.placed', { id: drag.groupId, n: drag.lastN || changes.length }));
+    else toast(t(state.showCode ? 'autopair.placed' : 'autopair.placedNoCode', { id: drag.groupId, n: drag.lastN || changes.length }));
 }
 
 function drawAutopairHover(lv, cx, cy) {
@@ -8791,6 +8962,58 @@ function infoPreviewText(item) {
   return readExtra(2, 26, (item && item.extra) || '').text || '';
 }
 
+function sceneControlItemsInCell(cx, cy) {
+  return itemsInCell(cx, cy).filter((it) => it.cat === 2 && it.code === 33);
+}
+
+/** 按 BGM 编号查曲名（用于场景控制参数预览） */
+function bgmTitleForPreview(id) {
+  const n = Number(id) || 0;
+  const noMusic = Number(MANIFEST.bgmNoMusic) || 600;
+  if (n === noMusic) return t(state.showCode ? 'bgm.noMusic' : 'bgm.noMusicNoCode');
+  for (const tab of (MANIFEST.bgmTabs || [])) {
+    for (const e of ((MANIFEST.bgmPages || {})[String(tab.page)] || [])) {
+      if (e.id === n) return e.title + (state.showCode ? ` (#${n})` : '');
+    }
+  }
+  return state.showCode ? '#' + n : t('bgm.unknownTrack');
+}
+
+function sceneControlPreviewText(item) {
+  const vals = readExtra(2, 33, (item && item.extra) || '');
+  const sep = getLang() === 'zh' ? '：' : ': ';
+  const yn = (v) => (v ? t('xf.optYes') : t('xf.optNo'));
+  const weather = WEATHER.map((key) => `${t('weather.short.' + key)} ${vals[key] ?? 0}`).join(' · ');
+  const linked = vals.linked === 1 ? t('scene.linkedCamera') : vals.linked === 2 ? t('scene.linkedBowser') : t('scene.linkedNone');
+  return [
+    `${t('scene.bgmChange')}${sep}${yn(vals.bgmChange)} · ${bgmTitleForPreview(vals.bgmId)}`,
+    `${t('scene.bgpChange')}${sep}${yn(vals.bgpChange)} · ${bgDisplayName(vals.bgpId)}${state.showCode ? ` (#${vals.bgpId})` : ''}`,
+    `${t('scene.weatherChange')}${sep}${yn(vals.weatherChange)} · ${weather}`,
+    `${t('scene.waterHeightLabel')}${sep}${vals.waterHeight > -64 ? vals.waterHeight : t('scene.noChange')}`,
+    `${t('scene.linkedLabel')}${sep}${linked}`,
+  ].join('\n');
+}
+
+function previewContent(item) {
+  if (item && item.cat === 2 && item.code === 33) {
+    return { title: t('scene.title'), text: sceneControlPreviewText(item), empty: false };
+  }
+  const text = infoPreviewText(item);
+  return { title: t('info.previewTitle'), text, empty: text.length === 0 };
+}
+
+/** 同一格可能同时叠放信息砖(26)与场景控制(33)：当前工具对应的类型优先 */
+function previewTargetInCell(cx, cy) {
+  const infos = infoBrickItemsInCell(cx, cy);
+  const scenes = sceneControlItemsInCell(cx, cy);
+  const tool = state.tool;
+  const sceneTool = tool && tool.kind === 'object' && tool.cat === 2 && tool.code === 33;
+  if (sceneTool && scenes.length) return scenes[scenes.length - 1];
+  if (infos.length) return infos[infos.length - 1];
+  if (scenes.length) return scenes[scenes.length - 1];
+  return null;
+}
+
 function hideInfoPreview() {
   if (infoPreviewTimer) { clearInterval(infoPreviewTimer); infoPreviewTimer = 0; }
   state.infoPreview = null;
@@ -8841,9 +9064,12 @@ function showInfoPreview(item, cx, cy, { pinned = false } = {}) {
     return;
   }
   state.infoPreview = { item, cx, cy, pinned: !!pinned };
-  const text = infoPreviewText(item);
+  const content = previewContent(item);
+  const titleEl = $('#info-preview-title');
+  if (titleEl && titleEl.textContent !== content.title) titleEl.textContent = content.title;
+  const text = content.text;
   const txt = $('#info-preview-text');
-  const empty = text.length === 0;
+  const empty = !!content.empty;
   if (txt) {
     const shown = empty ? t('info.empty') : text;
     if (txt.textContent !== shown) txt.textContent = shown;
@@ -8868,12 +9094,11 @@ function updateHoverInfoPreview(e, cx, cy) {
     return;
   }
   if (state.infoPreview && state.infoPreview.pinned) return;
-  const infos = infoBrickItemsInCell(cx, cy);
-  if (!infos.length) {
+  const item = previewTargetInCell(cx, cy);
+  if (!item) {
     if (state.infoPreview) hideInfoPreview();
     return;
   }
-  const item = infos[infos.length - 1];
   const cur = state.infoPreview;
   if (cur && cur.item === item && cur.cx === cx && cur.cy === cy) return;
   showInfoPreview(item, cx, cy, { pinned: false });
@@ -9302,7 +9527,7 @@ function updateAccurateReadout() {
   if (dx > 16) dx -= 32;
   let dy = ((Math.round(c.y) % 32) + 32) % 32;
   if (dy > 16) dy -= 32;
-  let label = acc.item.cat === 4 ? t('cat.4') : (itemName(acc.item.cat, acc.item.code) || codeLabel(acc.item.cat, acc.item.code));
+  let label = acc.item.cat === 4 ? t('cat.4') : itemDisplayName(acc.item.cat, acc.item.code);
   if (acc.part === 'range') label += ' · ' + t('nudge.rangeEnd');
   else if (acc.part === 'pipeExit') label += ' · ' + t('nudge.pipeExit');
   el.textContent = t('nudge.readout', {
@@ -9395,7 +9620,7 @@ function commitPendingClick(pending) {
     beginStroke();
     paintCell(pending.cx, pending.cy, pending.id);
     if (!state.pointerDown) endStroke();
-  } else if (pending.kind === 'infoPreview') {
+  } else if (pending.kind === 'infoPreview' || pending.kind === 'scenePreview') {
     const item = pending.item;
     if (item && state.level && state.level.items.includes(item)) {
       const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
@@ -9819,9 +10044,15 @@ function onCanvasPointerDown(e) {
           const infoBrick = state.tool.cat === 2 && state.tool.code === 26
             ? cellItems.filter((it) => it.cat === 2 && it.code === 26).slice(-1)[0]
             : null;
+          const sceneControl = state.tool.cat === 2 && state.tool.code === 33
+            ? cellItems.filter((it) => it.cat === 2 && it.code === 33).slice(-1)[0]
+            : null;
           if (infoBrick) {
             // 选中信息砖工具时，单击已有信息砖：延迟确认不是双击后预览文本（不触发落子/冲突）
             scheduleClickEdit({ kind: 'infoPreview', item: infoBrick }, cx, cy);
+          } else if (sceneControl) {
+            // 选中场景控制工具时，单击已有场景控制元件：延迟确认不是双击后预览参数（不触发落子/冲突）
+            scheduleClickEdit({ kind: 'scenePreview', item: sceneControl }, cx, cy);
           } else {
             scheduleClickEdit({
               kind: 'object', cat: state.tool.cat, code: state.tool.code,
