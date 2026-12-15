@@ -259,6 +259,60 @@ test('gzip 写回可直接再读', async () => {
   assert.equal(back.text, text);
 });
 
+test('GB2312 旧档按 GB18030 读取，保存统一写 UTF-8', async () => {
+  // 旧版（<=1712）用 GB2312 写关卡名/作者：中文关卡 = d6d0 cec4 b9d8 bfa8，作者测试 = d7f7 d5df b2e2 cad4
+  const gbName = Buffer.from('d6d0cec4b9d8bfa8', 'hex');
+  const gbAuthor = Buffer.from('d7f7d5dfb2e2cad4', 'hex');
+  const lines = blankLevelText(640, 480).split('\r\n');
+  lines[2] = '@@NAME@@';
+  lines[3] = '@@AUTHOR@@';
+  lines[lines.indexOf('version=' + CURRENT_VERSION)] = 'version=1712';
+  const parts = [];
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i];
+    if (line === '@@NAME@@') parts.push(gbName);
+    else if (line === '@@AUTHOR@@') parts.push(gbAuthor);
+    else parts.push(Buffer.from(line, 'ascii'));
+    parts.push(Buffer.from('\r\n', 'ascii'));
+  }
+  const gbBytes = new Uint8Array(Buffer.concat(parts));
+
+  // 读取：UTF-8 解码失败后回落 GB18030（兼容 GB2312/GBK）
+  const opened = await decodeLevelFile(gbBytes, 'old.smwl');
+  assert.equal(opened.encoding, 'gb18030');
+  assert.equal(opened.gzipped, false);
+  const level = Level.parse(opened.text, 'old.smwl');
+  assert.equal(level.header.name, '中文关卡');
+  assert.equal(level.header.author, '作者测试');
+  assert.equal(level.settings.get('version').value, '1712');
+  assert.equal(level.serialize(), opened.text, '未修改的旧档文本原样回写');
+
+  // 保存：无论原文编码如何，写出字节一律是 UTF-8
+  const outText = level.serialize();
+  const outBytes = await encodeLevelFile(outText, { compress: false });
+  assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(outBytes), outText);
+  assert.ok(Buffer.from(outBytes).includes(Buffer.from(new TextEncoder().encode('中文关卡'))));
+  assert.ok(!Buffer.from(outBytes).includes(gbName), '保存结果不应再含 GB2312 字节');
+  const reopened = await decodeLevelFile(outBytes, 'old.smwl');
+  assert.equal(reopened.encoding, 'utf-8');
+  assert.equal(reopened.text, outText);
+
+  // gzip 包装的 GB2312 旧档同样先解码再以 UTF-8 写回
+  const { gzipSync, gunzipSync } = await import('node:zlib');
+  const gbGz = new Uint8Array(gzipSync(gbBytes));
+  const openedGz = await decodeLevelFile(gbGz, 'old.smwl');
+  assert.equal(openedGz.encoding, 'gb18030');
+  assert.equal(openedGz.gzipped, true);
+  const savedGz = await encodeLevelFile(Level.parse(openedGz.text, 'old.smwl').serialize(), { compress: true });
+  assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(gunzipSync(savedGz)), opened.text);
+
+  // 修改中文关卡名后保存仍是 UTF-8
+  level.setHeader('name', '新关卡');
+  const editedBytes = await encodeLevelFile(level.serialize(), { compress: false });
+  assert.ok(Buffer.from(editedBytes).includes(Buffer.from(new TextEncoder().encode('新关卡'))));
+  assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(editedBytes), level.serialize());
+});
+
 test('全景图特殊素材清单包含 GM82 精灵库', () => {
   const src = fs.readFileSync(path.join(HERE, '..', 'js', 'manifest.js'), 'utf8');
   const sandbox = { window: {} };

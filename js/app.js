@@ -2767,6 +2767,7 @@ async function saveLevel(mode = 'gzip', { saveAs = false } = {}) {
     state.fileName = name;
     state.gzipped = mode === 'gzip';
     state.encoding = 'utf-8';
+    state.level.encoding = 'utf-8';
     state.savedToFile = wrote;
     state.level.dirty = false;
     updateLevelInfo();
