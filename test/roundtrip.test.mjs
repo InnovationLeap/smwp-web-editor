@@ -522,8 +522,9 @@ test('精细摆放：工具范围与触摸放大镜窗口', () => {
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'pipe' } }), false);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, panMode: true }), false);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, selectionActive: true }), false);
-  // 低倍率窗口最多 3x3 格；高倍率时优先保持至少约 1.5 倍放大
-  assert.equal(touchLoupeWorldSize({ scale: 0.125 }), 96);
+  // 低/常用倍率窗口最多 5x5 格；高倍率时优先保持至少约 1.5 倍放大
+  assert.equal(touchLoupeWorldSize({ scale: 0.125 }), 160);
+  assert.equal(touchLoupeWorldSize({ scale: 0.5 }), 160);
   assert.ok(Math.abs(touchLoupeWorldSize({ scale: 1 }) - (128 / 48) * 32) < 1e-9);
   assert.ok(Math.abs(touchLoupeWorldSize({ scale: 2 }) - (128 / 96) * 32) < 1e-9);
   assert.equal(touchLoupeWorldSize({ scale: 4 }), 32);

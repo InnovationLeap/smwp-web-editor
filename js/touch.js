@@ -42,13 +42,13 @@ export function isFineTouchPlacement({
 
 /**
  * 计算触摸放大镜应显示的世界上方窗口边长。
- * 窗口默认最多覆盖 3x3 格，同时尽量保持至少 minMagnification 倍于当前视图的放大倍率。
+ * 窗口默认最多覆盖 5x5 格，同时尽量保持至少 minMagnification 倍于当前视图的放大倍率。
  */
 export function touchLoupeWorldSize({
   scale,
   loupeSize = 128,
   cell = 32,
-  maxCells = 3,
+  maxCells = 5,
   minMagnification = 1.5,
 } = {}) {
   const s = Math.max(0.001, Number(scale) || 1);
