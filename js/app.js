@@ -523,7 +523,7 @@ function openWaterDialog() {
   const body = document.createElement('div');
   const hint = document.createElement('p');
   hint.className = 'readout';
-  hint.textContent = t('water.hint');
+  hint.textContent = tMobile('water.hint');
   body.appendChild(hint);
   const row = document.createElement('div');
   row.className = 'field';
@@ -4032,7 +4032,7 @@ function buildLevelPane() {
   const saveAsBtn = document.createElement('button');
   saveAsBtn.id = 'btn-save-as';
   saveAsBtn.textContent = t('save.saveAs');
-  saveAsBtn.title = t('save.saveAsHint');
+  saveAsBtn.title = tMobile('save.saveAsHint');
   saveAsBtn.onclick = () => saveLevel(state.compressSave ? 'gzip' : 'smwl-plain', { saveAs: true });
   fileBtnRow.appendChild(saveAsBtn);
   info.appendChild(fileBtnRow);
@@ -4052,7 +4052,7 @@ function buildLevelPane() {
     if (f.key === 'width' || f.key === 'height') {
       input.readOnly = true;
       input.classList.add('readonly');
-      input.title = t('resize.readonlyHint');
+      input.title = tMobile('resize.readonlyHint');
       row.appendChild(input);
       head.appendChild(row);
       continue;
@@ -4090,7 +4090,7 @@ function buildLevelPane() {
   const resizeBtn = document.createElement('button');
   resizeBtn.id = 'btn-resize';
   resizeBtn.textContent = t('resize.open');
-  resizeBtn.title = t('resize.openHint');
+  resizeBtn.title = tMobile('resize.openHint');
   resizeBtn.onclick = openResizeDialog;
   resizeRow.appendChild(resizeBtn);
   const bgPickBtn = document.createElement('button');
@@ -4108,7 +4108,7 @@ function buildLevelPane() {
   const waterBtn = document.createElement('button');
   waterBtn.id = 'btn-water-level';
   waterBtn.textContent = t('water.open');
-  waterBtn.title = t('water.openHint');
+  waterBtn.title = tMobile('water.openHint');
   waterBtn.onclick = openWaterDialog;
   resizeRow.appendChild(waterBtn);
   resizeRow.classList.add('wrap');
@@ -4285,7 +4285,7 @@ function buildEditorPane() {
   display.innerHTML = `<h3>${t('level.display')}</h3>`;
   const bgRow = document.createElement('label');
   bgRow.className = 'chk';
-  bgRow.title = t('editor.drawBackgroundHint');
+  bgRow.title = tMobile('editor.drawBackgroundHint');
   const bgBox = document.createElement('input');
   bgBox.type = 'checkbox';
   bgBox.id = 'ed-bg';
@@ -4491,7 +4491,8 @@ function buildEditorPane() {
   histBtns.appendChild(clearHist);
   saveSec.appendChild(histBtns);
   pane.appendChild(saveSec);
-  pane.appendChild(buildKeySection());
+  // 移动端不提供键盘快捷键功能：不渲染键位设置区（事件处理同样在移动端禁用）
+  if (!isMobileTouchUi()) pane.appendChild(buildKeySection());
   renderHistoryList();
 }
 
@@ -5331,7 +5332,7 @@ function refreshBgmStatusText() {
   const el = state.bgmStatusEl;
   if (!el) return;
   if (state.bgmAudio) {
-    el.textContent = t(state.bgmAudio.paused ? 'bgm.statusPaused' : 'bgm.statusPlaying', { name: state.bgmPreviewName });
+    el.textContent = tMobile(state.bgmAudio.paused ? 'bgm.statusPaused' : 'bgm.statusPlaying', { name: state.bgmPreviewName });
   } else {
     el.textContent = state.bgmIdleText || '';
   }
@@ -5444,8 +5445,8 @@ async function openBgmPicker() {
   const pauseBtn = document.createElement('button');
   pauseBtn.type = 'button';
   pauseBtn.className = 'bgm-stop';
-  pauseBtn.textContent = t('bgm.stopToggle');
-  pauseBtn.title = t('bgm.stopToggleHint');
+  pauseBtn.textContent = tMobile('bgm.stopToggle');
+  pauseBtn.title = tMobile('bgm.stopToggleHint');
   pauseBtn.onclick = () => toggleBgmPreviewPause();
   statusRow.appendChild(statusEl);
   statusRow.appendChild(pauseBtn);
@@ -7813,7 +7814,7 @@ function updateSelectionUI() {
     cat: t('sel.cat.' + sel.category), mode: t('sel.mode.' + sel.mode),
     blocks: sel.blocks.length, items: sel.items.length,
   });
-  if (sel.copying) info += t('sel.copying');
+  if (sel.copying) info += tMobile('sel.copying');
   const infoEl = $('#selection-info');
   if (infoEl) infoEl.textContent = info;
   const copyBtn = $('#sel-copy');
@@ -8076,7 +8077,7 @@ function copySelection() {
   sel.copyDrag = null;
   updateSelectionUI();
   requestRender();
-  toast(t('sel.copied', { blocks: state.clipboard.blocks.length, items: state.clipboard.items.length }));
+  toast(tMobile('sel.copied', { blocks: state.clipboard.blocks.length, items: state.clipboard.items.length }));
 }
 
 function clampBlockOffset(blocks, dx, dy, lv) {
@@ -10178,6 +10179,8 @@ stage.addEventListener('drop', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  // 移动端移除键盘快捷键功能（软键盘/外接键盘均不触发编辑器快捷键）
+  if (isMobileTouchUi()) return;
   if (state.keyCapture) { handleKeyCapture(e); return; }
   if (state.modalOpen) {
     if (matchesKey(e, 'bgmToggle') && state.bgmAudio) { e.preventDefault(); toggleBgmPreviewPause(); }
@@ -10363,6 +10366,7 @@ window.addEventListener('keydown', (e) => {
   if (matchesKey(e, 'resize')) { e.preventDefault(); openResizeDialog(); }
 });
 window.addEventListener('keyup', (e) => {
+  if (isMobileTouchUi()) return;
   if (matchesKey(e, 'dragPick')) {
     state.eHeld = false;
     canvas.classList.remove('grab');
