@@ -9,7 +9,7 @@ import {
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, isValidObjectPlacement, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
+import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
@@ -1140,4 +1140,14 @@ test('物件放置：保存坐标不能超出 GM8 四字符范围 -999..61999', 
   assert.equal(isValidObjectPlacement(1, 1, -1000, 0), false);
   assert.equal(isValidObjectPlacement(0, 1, 61983, 0), true);
   assert.equal(isValidObjectPlacement(0, 1, 61984, 0), false);
+});
+
+test('物件越界虚线：按保存坐标补正换算边界，未越界的轴不显示', () => {
+  // 敌人 1 的补正为 [16,16]，编辑器边界为 -999-16 = -1015
+  assert.deepEqual(storageLimitGuideLines(0, 1, -1016, 0), { x: -1015, y: null });
+  assert.deepEqual(storageLimitGuideLines(0, 1, 320, -1016), { x: null, y: -1015 });
+  // 无补正物件直接使用 -999 / 61999
+  assert.deepEqual(storageLimitGuideLines(1, 1, -1000, 0), { x: -999, y: null });
+  assert.deepEqual(storageLimitGuideLines(1, 1, -999, 0), { x: null, y: null });
+  assert.deepEqual(storageLimitGuideLines(1, 1, 62000, 0), { x: 61999, y: null });
 });

@@ -12,7 +12,7 @@ import {
 } from './level.js';
 import {
   paletteSlots, paletteBlockSlots, paletteIconScale, iconFor, itemName, codeLabel, toEditor, toStored,
-  extraFields, readExtra, writeExtra, isValidPlaceableObject, isValidObjectPlacement, setObjectOffsetCorrection,
+  extraFields, readExtra, writeExtra, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, setObjectOffsetCorrection,
 } from './items.js';
 import { t, tMobile, setLang, getLang, initLang, applyStatic } from './i18n.js';
 import { addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory } from './history.js';
@@ -78,6 +78,7 @@ const state = {
   selected: null,
   view: { x: 0, y: 0, scale: 1 },
   hover: { cx: -1, cy: -1 },
+  hoverActive: false,
   showGrid: true,
   showIcons: true,
   showSolid: true,
@@ -146,6 +147,8 @@ const state = {
   accurate: null,
   pipeWizard: null,
   regionDrag: null,
+  storageLimitWarn: null,
+  storageLimitHoverKey: '',
   flameWizard: null,
   placeWizard: null,
   scenePreview: null,
@@ -358,6 +361,7 @@ function markToolSelected() {
   }
   updateImitatorUI();
   syncAutopairUI();
+  state.storageLimitHoverKey = '';
   recordRecentTool();
   renderRecentBar();
 }
@@ -1055,6 +1059,7 @@ function handleFlameLeftClick(cx, cy) {
   if (!lv) return;
   if (!state.flameWizard) {
     if (!isValidObjectPlacement(0, 49, cx * CELL, cy * CELL)) {
+      triggerStorageLimitWarning(cx, cy, 0, 49);
       toast(t('toast.placeCoordRange', { min: COORD_MIN, max: COORD_MAX }), true);
       return;
     }
@@ -1229,6 +1234,7 @@ function startPlaceWizard(code, cx, cy) {
   const lv = state.level;
   if (!lv) return false;
   if (!isValidObjectPlacement(0, code, cx * CELL, cy * CELL)) {
+    triggerStorageLimitWarning(cx, cy, 0, code);
     toast(t('toast.placeCoordRange', { min: COORD_MIN, max: COORD_MAX }), true);
     return false;
   }
@@ -1899,6 +1905,7 @@ function updatePanModeUI() {
 function setPanMode(on, { quiet = false } = {}) {
   const next = !!on;
   state.panMode = next;
+  state.storageLimitHoverKey = '';
   try { localStorage.setItem(PAN_MODE_KEY, next ? '1' : '0'); } catch { /* ignore */ }
   if (next) {
     cancelPendingClick();
@@ -2256,6 +2263,7 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     state.redo = [];
     state.tool = { kind: 'block', id: 1 };
     state.hover = { cx: -1, cy: -1 };
+    state.hoverActive = false;
     state.lastPointerDown = null;
     state.suppressClick = false;
     state.pipeWizard = null;
@@ -3073,6 +3081,7 @@ async function buildPanorama() {
   const prevCtx = ctx;
   const prevView = state.view;
   const prevHover = state.hover;
+  const prevHoverActive = state.hoverActive;
   const prevSelected = state.selected;
   const prevExport = state.exportMode;
   try {
@@ -3100,6 +3109,7 @@ async function buildPanorama() {
     ctx.imageSmoothingEnabled = false;
     state.view = { x: 0, y: 0, scale };
     state.hover = { cx: -1, cy: -1 };
+    state.hoverActive = false;
     state.selected = null;
     state.exportMode = true;
 
@@ -3118,6 +3128,7 @@ async function buildPanorama() {
     ctx = prevCtx;
     state.view = prevView;
     state.hover = prevHover;
+    state.hoverActive = prevHoverActive;
     state.selected = prevSelected;
     state.exportMode = prevExport;
     requestRender();
@@ -6217,6 +6228,7 @@ function render() {
   drawItemDragPreview(lv);
   if (state.regionDrag) drawRegionDragPreview(lv);
   drawSelectionOverlay(lv);
+  drawStorageLimitWarning(lv, viewW, viewH);
   renderTouchLoupe();
   updateScrollbars();
 }
@@ -6910,6 +6922,7 @@ function updateItemDrag(e) {
   d.dyCells = c.cy - d.startCell.cy;
   d.moved = d.dxCells !== 0 || d.dyCells !== 0;
   state.hover = { cx: c.cx, cy: c.cy };
+  state.hoverActive = true;
   requestRender();
 }
 
@@ -7467,7 +7480,7 @@ function drawAutopairHover(lv, cx, cy) {
 
 function drawHover(lv) {
   const { cx, cy } = state.hover;
-  if (state.panMode || cx < 0 || cy < 0 || !state.tool) return;
+  if (state.panMode || !state.tool || !state.hoverActive) return;
   if (state.placeWizard) return;
   const colors = canvasColors();
   const scale = state.view.scale;
@@ -7507,8 +7520,14 @@ function drawHover(lv) {
     ctx.lineWidth = 1.5 / scale;
     ctx.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
   } else if (state.tool.kind === 'object') {
+    const limitLines = storageLimitGuideLines(state.tool.cat, state.tool.code, cx * CELL, cy * CELL);
+    const hoverKey = limitLines.x != null || limitLines.y != null ? `${limitLines.x ?? ''}|${limitLines.y ?? ''}` : '';
     if (!isValidObjectPlacement(state.tool.cat, state.tool.code, cx * CELL, cy * CELL)) {
       // 超出 GM8 四字符坐标可保存范围（上/左最多 -999px），显示红框并拒绝落子
+      if (hoverKey && state.storageLimitHoverKey !== hoverKey) {
+        state.storageLimitHoverKey = hoverKey;
+        triggerStorageLimitWarning(cx, cy);
+      }
       ctx.fillStyle = 'rgba(224, 96, 96, .22)';
       ctx.fillRect(cx * CELL, cy * CELL, CELL, CELL);
       ctx.strokeStyle = '#e06060';
@@ -7516,6 +7535,7 @@ function drawHover(lv) {
       ctx.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
       return;
     }
+    if (state.storageLimitHoverKey) state.storageLimitHoverKey = '';
     const pseudo = {
       cat: state.tool.cat, code: state.tool.code, x: 0, y: 0,
       extra: buildToolExtra(state.tool.cat, state.tool.code),
@@ -7530,6 +7550,52 @@ function drawHover(lv) {
     ctx.lineWidth = 1.5 / scale;
     ctx.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
   }
+}
+
+function triggerStorageLimitWarning(cx, cy, cat = state.tool && state.tool.cat, code = state.tool && state.tool.code) {
+  if (cat == null || code == null) return;
+  const lines = storageLimitGuideLines(cat, code, cx * CELL, cy * CELL);
+  if (lines.x == null && lines.y == null) return;
+  state.storageLimitWarn = {
+    start: nowMs(),
+    duration: 2400,
+    x: lines.x == null ? null : { pos: lines.x },
+    y: lines.y == null ? null : { pos: lines.y },
+  };
+  requestRender();
+}
+
+/** 越界时淡入、脉冲、淡出的虚线边界。 */
+function drawStorageLimitWarning(lv, viewW, viewH) {
+  const warn = state.storageLimitWarn;
+  if (!warn || !lv) return;
+  const elapsed = nowMs() - warn.start;
+  if (elapsed < 0 || elapsed >= warn.duration) return;
+  const fadeIn = Math.min(1, elapsed / 240);
+  const fadeOut = Math.min(1, (warn.duration - elapsed) / 600);
+  const pulse = 0.62 + 0.38 * Math.sin(elapsed / 120);
+  const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut * pulse));
+  if (alpha <= 0.01) return;
+  const scale = state.view.scale;
+  ctx.save();
+  ctx.strokeStyle = `rgba(224, 96, 96, ${alpha.toFixed(3)})`;
+  ctx.lineWidth = 2 / scale;
+  ctx.setLineDash([10 / scale, 7 / scale]);
+  if (warn.x) {
+    const x = warn.x.pos;
+    ctx.beginPath();
+    ctx.moveTo(x, state.view.y);
+    ctx.lineTo(x, state.view.y + viewH);
+    ctx.stroke();
+  }
+  if (warn.y) {
+    const y = warn.y.pos;
+    ctx.beginPath();
+    ctx.moveTo(state.view.x, y);
+    ctx.lineTo(state.view.x + viewW, y);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 let scrollbarEls = null;
@@ -8224,6 +8290,7 @@ function selectionPointerMove(e) {
   const world = screenToWorld(e.clientX, e.clientY);
   state.mouseWorld = { x: world.x, y: world.y };
   const c = cellAt(world.x, world.y);
+  state.hoverActive = true;
   if (c.cx !== state.hover.cx || c.cy !== state.hover.cy) {
     state.hover = { cx: c.cx, cy: c.cy };
     updateStatus();
@@ -8407,6 +8474,10 @@ function loop(now) {
   if (state.scrollKeys.size && !state.accurate && !state.modalOpen && !state.regionDrag && !state.panning) applyScrollStep();
   if (state.level && stepBackgroundAnimation(tNow)) requestRender();
   if (state.level && placeWizardAnimated(state.placeWizard)) requestRender();
+  if (state.storageLimitWarn) {
+    if (tNow >= state.storageLimitWarn.start + state.storageLimitWarn.duration) state.storageLimitWarn = null;
+    requestRender();
+  }
   if (state.fitPending && stage.clientWidth > 40) fitView();
   if (state.needsRender) {
     state.needsRender = false;
@@ -8504,7 +8575,10 @@ function placeObject(cat, code, cx, cy, opts = {}) {
   const editorY = cy * CELL;
   const [sx, sy] = toStored(cat, code, editorX, editorY);
   if (!isValidCoordValue(sx) || !isValidCoordValue(sy)) {
-    if (!opts.quiet) toast(t('toast.placeCoordRange', { min: COORD_MIN, max: COORD_MAX }), true);
+    if (!opts.quiet) {
+      triggerStorageLimitWarning(cx, cy, cat, code);
+      toast(t('toast.placeCoordRange', { min: COORD_MIN, max: COORD_MAX }), true);
+    }
     return null;
   }
   const conflict = placementConflict(lv.items, cat, code, cx, cy);
@@ -9021,6 +9095,7 @@ function clearFineTouch({ keepHover = false } = {}) {
   if (el) el.classList.add('hidden');
   if (had && !keepHover) {
     state.hover = { cx: -1, cy: -1 };
+    state.hoverActive = false;
     state.mouseWorld = null;
     requestRender();
   }
@@ -9067,6 +9142,7 @@ function syncFineTouchPointer(e) {
   }
   state.mouseWorld = { x: world.x, y: world.y };
   state.hover = { cx: hoverCx, cy: hoverCy };
+  state.hoverActive = true;
   if (state.fineTouch) {
     state.fineTouch.clientX = e.clientX;
     state.fineTouch.clientY = e.clientY;
@@ -9141,7 +9217,7 @@ function renderTouchLoupe() {
   g.lineTo(backing, mid);
   g.stroke();
 
-  if (state.hover && state.hover.cx >= 0 && state.hover.cy >= 0 && srcSize > 0) {
+  if (state.hoverActive && state.hover && srcSize > 0) {
     const cellX = state.hover.cx * CELL * mainScale + tx;
     const cellY = state.hover.cy * CELL * mainScale + ty;
     const cellSide = CELL * mainScale;
@@ -9252,6 +9328,7 @@ function onCanvasPointerDown(e) {
       }
       state.fineTouch = { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY };
       state.hover = { cx: targetCx, cy: targetCy };
+      state.hoverActive = true;
       requestRender();
     }
     return;
@@ -9415,6 +9492,7 @@ canvas.addEventListener('pointermove', (e) => {
   state.mouseWorld = { x: world.x, y: world.y };
   if (state.tool && state.tool.kind === 'pipe') requestRender();
   if (state.tool && state.tool.kind === 'object' && state.tool.cat === 0 && state.tool.code === 49) requestRender();
+  state.hoverActive = true;
   if (cx !== state.hover.cx || cy !== state.hover.cy) {
     state.hover = { cx, cy };
     updateStatus();
@@ -9573,6 +9651,8 @@ canvas.addEventListener('pointercancel', (e) => {
 
 canvas.addEventListener('pointerleave', () => {
   state.hover = { cx: -1, cy: -1 };
+  state.hoverActive = false;
+  state.storageLimitHoverKey = '';
   state.mouseWorld = null;
   requestRender();
 });

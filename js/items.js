@@ -9,7 +9,7 @@
  * 行内参数来源：Load_Script_Masta.gml + Save_Script_*.gml 的 string_copy 位置。
  */
 
-import { decodeCoord, encodeCoord, isValidCoordValue } from './level.js';
+import { decodeCoord, encodeCoord, isValidCoordValue, COORD_MIN, COORD_MAX } from './level.js';
 
 /** 可作为「普通物件」放置的类别/编号校验（cat 4 通道连接需专用向导与字段，不能走通用放置） */
 export function isValidPlaceableObject(cat, code) {
@@ -74,6 +74,19 @@ export function toStored(cat, code, x, y) {
 export function isValidObjectPlacement(cat, code, editorX, editorY) {
   const [sx, sy] = toStored(cat, code, editorX, editorY);
   return isValidCoordValue(sx) && isValidCoordValue(sy);
+}
+
+/**
+ * 物件越界时，返回应标明在编辑器坐标系中的可保存范围边界（未越界的轴为 null）。
+ * 启用 ObjOffset 补正时边界按当前物件的保存坐标补正量换算，因此在画布上会随物件类型略有偏移。
+ */
+export function storageLimitGuideLines(cat, code, editorX, editorY) {
+  const [dx, dy] = toStored(cat, code, 0, 0);
+  const storedX = editorX + dx;
+  const storedY = editorY + dy;
+  const x = storedX < COORD_MIN ? COORD_MIN - dx : storedX > COORD_MAX ? COORD_MAX - dx : null;
+  const y = storedY < COORD_MIN ? COORD_MIN - dy : storedY > COORD_MAX ? COORD_MAX - dy : null;
+  return { x, y };
 }
 
 /** 三位物品编号（0 类 -> 001，4 类 -> 4） */
