@@ -24,7 +24,7 @@ jobs:
           node-version: '24'
 
       - name: Syntax-check editor modules
-        run: for f in js/*.js; do node --check "$f"; done
+        run: for f in js/*.js sw.js; do node --check "$f"; done
 
       - name: Run unit tests
         run: node --test test/roundtrip.test.mjs

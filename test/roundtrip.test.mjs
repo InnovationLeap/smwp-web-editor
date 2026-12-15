@@ -1453,3 +1453,83 @@ test('底部状态栏模式优先级：平移 > 选区 > 删除 > 摆放', () =>
   assert.deepEqual(statusModeState({ panMode: true, selectionActive: true, deleteMode: true }), { key: 'pan', selectionMode: null });
   assert.deepEqual(statusModeState({ selectionActive: true, selectionMode: '' }), { key: 'select', selectionMode: 'ANY' });
 });
+
+test('Service Worker 图片缓存：缓存优先、仅处理本站图片、清理旧版本缓存', async () => {
+  const swSource = fs.readFileSync(path.join(HERE, '..', 'sw.js'), 'utf8');
+  const listeners = {};
+  const store = new Map();
+  const makeCache = () => {
+    const entries = new Map();
+    return {
+      entries,
+      async match(key) { return entries.get(typeof key === 'string' ? key : key.url); },
+      async put(key, response) { entries.set(typeof key === 'string' ? key : key.url, response); },
+      async keys() { return [...entries.keys()].map((url) => ({ url })); },
+    };
+  };
+  store.set('smwp-images-v0', makeCache());
+  store.set('unrelated-cache', makeCache());
+  const caches = {
+    async open(name) { if (!store.has(name)) store.set(name, makeCache()); return store.get(name); },
+    async keys() { return [...store.keys()]; },
+    async delete(name) { return store.delete(name); },
+  };
+  let fetchCount = 0;
+  const fetchMock = async (request) => {
+    fetchCount += 1;
+    const url = typeof request === 'string' ? request : request.url;
+    return new Response('bytes:' + url, { status: 200 });
+  };
+  let skipped = false;
+  let claimed = false;
+  const self = {
+    location: { origin: 'https://example.test', href: 'https://example.test/sw.js' },
+    addEventListener(type, fn) { listeners[type] = fn; },
+    skipWaiting() { skipped = true; },
+    clients: { claim: async () => { claimed = true; } },
+  };
+  const context = vm.createContext({ self, caches, fetch: fetchMock, Response, URL });
+  vm.runInContext(swSource, context);
+  listeners.install();
+  assert.equal(skipped, true);
+  let activatePromise;
+  listeners.activate({ waitUntil(promise) { activatePromise = promise; } });
+  await activatePromise;
+  assert.equal(claimed, true);
+  assert.equal(store.has('smwp-images-v0'), false);
+  assert.equal(store.has('unrelated-cache'), true);
+  const runFetch = (request) => {
+    let responded = null;
+    listeners.fetch({ request, respondWith(promise) { responded = promise; } });
+    return responded;
+  };
+  const imageRequest = {
+    method: 'GET',
+    url: 'https://example.test/smwp-web-editor/assets/sprites/s_water/0.png',
+    destination: 'image',
+  };
+  assert.equal((await runFetch(imageRequest)).status, 200);
+  assert.equal(fetchCount, 1);
+  assert.equal((await runFetch(imageRequest)).status, 200);
+  assert.equal(fetchCount, 1, '第二次请求应直接命中缓存');
+  assert.equal(runFetch({ method: 'GET', url: 'https://example.test/js/app.js', destination: 'script' }), null);
+  assert.equal(runFetch({ method: 'GET', url: 'https://other.test/assets/a.png', destination: 'image' }), null);
+  let messagePromise;
+  listeners.message({
+    data: {
+      type: 'smwp-cache-images',
+      urls: [
+        'https://example.test/smwp-web-editor/img/icon.png',
+        'https://example.test/js/app.js',
+        'https://other.test/img/x.png',
+      ],
+    },
+    waitUntil(promise) { messagePromise = promise; },
+  });
+  await messagePromise;
+  assert.equal(fetchCount, 2);
+  const warmCache = store.get('smwp-images-v1');
+  assert.ok(await warmCache.match('https://example.test/smwp-web-editor/img/icon.png'));
+  assert.equal(await warmCache.match('https://example.test/js/app.js'), undefined);
+  assert.equal(await warmCache.match('https://other.test/img/x.png'), undefined);
+});
