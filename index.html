@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261215q">
+<link rel="stylesheet" href="css/app.css?v=20261215r">
 </head>
 <body>
 <header id="topbar">
@@ -125,6 +125,9 @@
     <div id="autopair-bar" class="autopair-bar hidden"></div>
     <div id="drop" class="drop" data-i18n="drop.hint">松开以读取关卡文件</div>
     <div id="stage-tools" class="stage-tools">
+      <button id="m-place-mode" class="icon-btn place-mode-btn" data-i18n-title="touch.mode.buttonTitle" data-i18n-aria="touch.mode.buttonTitle">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.2"/></svg>
+      </button>
       <button id="m-pan-mode" class="icon-btn pan-btn" data-i18n-title="btn.panHint" data-i18n-aria="btn.pan">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>
       </button>
@@ -148,6 +151,7 @@
       </button>
     </div>
     <div id="wizard-panel" class="wizard-panel hidden" role="region" aria-live="polite"></div>
+    <canvas id="touch-loupe" class="touch-loupe hidden" aria-hidden="true"></canvas>
   </section>
 
   <aside id="right">
@@ -173,7 +177,7 @@
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261215q"></script>
-<script type="module" src="js/app.js?v=20261215q"></script>
+<script src="js/manifest.js?v=20261215r"></script>
+<script type="module" src="js/app.js?v=20261215r"></script>
 </body>
 </html>

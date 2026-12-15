@@ -13,7 +13,7 @@ import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, p
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
-import { shouldCommitTouchIntent } from '../js/touch.js';
+import { shouldCommitTouchIntent, isFineTouchPlacement, touchLoupeWorldSize } from '../js/touch.js';
 import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue } from '../js/stepwizard.js';
 import { detectMobilePlatform } from '../js/platform.js';
 import { AUTOPAIR_GROUPS, AUTOPAIR_CHECKS, autopairCheckFor, autopairChoiceValid, autopairPlan } from '../js/autopair.js';
@@ -505,6 +505,28 @@ test('触摸单指操作延迟确认，双指捏合时不落子', () => {
   assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 1, x: 104, y: 104 }), false);
   assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 1, x: 110, y: 100 }), true);
   assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 1, ended: true }), true);
+});
+
+test('精细摆放：工具范围与触摸放大镜窗口', () => {
+  const block = { kind: 'block', id: 1 };
+  assert.equal(isFineTouchPlacement({ mode: 'slide', tool: block }), false);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block }), true);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'eraser' } }), true);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 0, code: 1 } }), true);
+  // 区域/通道/选区/平移保留原来的拖动、拖动框和双指手势
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 0, code: 40 } }), false);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 0, code: 41 } }), false);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 2, code: 34 } }), false);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 2, code: 32 }, fluidType: 2 }), false);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'object', cat: 2, code: 32 }, fluidType: 1 }), true);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'pipe' } }), false);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, panMode: true }), false);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, selectionActive: true }), false);
+  // 低倍率窗口最多 3x3 格；高倍率时优先保持至少约 1.5 倍放大
+  assert.equal(touchLoupeWorldSize({ scale: 0.125 }), 96);
+  assert.ok(Math.abs(touchLoupeWorldSize({ scale: 1 }) - (128 / 48) * 32) < 1e-9);
+  assert.ok(Math.abs(touchLoupeWorldSize({ scale: 2 }) - (128 / 96) * 32) < 1e-9);
+  assert.equal(touchLoupeWorldSize({ scale: 4 }), 32);
 });
 
 test('探照灯 / 金飞龟 / 跳乌龟分步放置的几何与参数边界', () => {

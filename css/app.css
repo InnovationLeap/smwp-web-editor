@@ -372,6 +372,19 @@ aside {
 #stage.dragover .drop { display: flex; }
 
 .stage-tools { display: none; }
+.touch-loupe {
+  position: absolute;
+  width: 128px;
+  height: 128px;
+  z-index: 30;
+  pointer-events: none;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  background: #111;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .5);
+  image-rendering: pixelated;
+}
+.touch-loupe.hidden { display: none; }
 
 /* ---------- right pane ---------- */
 .pane { display: none; padding: 10px; overflow: auto; flex: 1 1 auto; min-height: 0; }

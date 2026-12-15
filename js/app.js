@@ -24,8 +24,9 @@ import {
   KEY_ACTIONS, makeDefaultBindings, eventToBinding, bindingLabel, findBindingConflict,
   reservedReason, normalizeBindings, listBindingConflicts,
 } from './keyconfig.js';
-import { shouldCommitTouchIntent } from './touch.js';
+import { shouldCommitTouchIntent, isFineTouchPlacement, touchLoupeWorldSize } from './touch.js';
 import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue } from './stepwizard.js';
+import { detectMobilePlatform } from './platform.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const MANIFEST = window.SMWP_MANIFEST || { banks: {}, blockCells: {}, blockPages: [], names: {} };
@@ -45,6 +46,7 @@ const BG_BASE = new URL('assets/backgrounds/', document.baseURI).href;
 const SHEET_URL = `${SPRITE_BASE}s_blocks_sheet/0.png`;
 const CELL = 32;
 const THEME_KEY = 'smwp.theme';
+const TOUCH_PLACE_MODE_KEY = 'smwp.touchPlaceMode';
 
 const catLabel = (cat) => t(`cat.${cat}`);
 const fieldLabel = (key) => t(`field.${key}`);
@@ -128,6 +130,8 @@ const state = {
   panMode: false,
   touchPointers: new Map(),
   touchIntent: null,
+  touchPlaceMode: 'slide',
+  fineTouch: null,
   pinch: null,
   pendingClick: null,
   lastPointerDown: null,
@@ -4011,6 +4015,33 @@ function buildEditorPane() {
   display.appendChild(objOffsetRow);
   pane.appendChild(display);
 
+  if (isMobileTouchUi()) {
+    const touchSec = document.createElement('div');
+    touchSec.className = 'section';
+    touchSec.innerHTML = `<h3>${t('editor.touch')}</h3>`;
+    const touchHint = document.createElement('div');
+    touchHint.className = 'readout';
+    touchHint.style.marginBottom = '6px';
+    touchHint.textContent = t('editor.touchModeHint');
+    touchSec.appendChild(touchHint);
+    const touchRow = document.createElement('div');
+    touchRow.className = 'field';
+    touchRow.innerHTML = `<label>${t('editor.touchMode')}</label>`;
+    const touchSelect = document.createElement('select');
+    touchSelect.id = 'ed-touch-mode';
+    for (const [value, key] of [['slide', 'touch.mode.slide'], ['fine', 'touch.mode.fine']]) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = t(key);
+      touchSelect.appendChild(opt);
+    }
+    touchSelect.value = state.touchPlaceMode;
+    touchSelect.onchange = () => setTouchPlaceMode(touchSelect.value);
+    touchRow.appendChild(touchSelect);
+    touchSec.appendChild(touchRow);
+    pane.appendChild(touchSec);
+  }
+
   const panoSec = document.createElement('div');
   panoSec.className = 'section';
   panoSec.innerHTML = `<h3>${t('editor.panoramaOptions')}</h3>`;
@@ -5912,6 +5943,7 @@ function render() {
   drawItemDragPreview(lv);
   if (state.regionDrag) drawRegionDragPreview(lv);
   drawSelectionOverlay(lv);
+  renderTouchLoupe();
   updateScrollbars();
 }
 
@@ -8677,6 +8709,190 @@ function commitTouchIntent() {
   return true;
 }
 
+function isFineTouchModeActive() {
+  return isFineTouchPlacement({
+    mode: state.touchPlaceMode,
+    tool: state.tool,
+    panMode: state.panMode,
+    selectionActive: state.selection.active,
+    fluidType: state.fluidPlace && state.fluidPlace.type,
+  });
+}
+
+function loadTouchPlaceModePref() {
+  try {
+    state.touchPlaceMode = localStorage.getItem(TOUCH_PLACE_MODE_KEY) === 'fine' ? 'fine' : 'slide';
+  } catch {
+    state.touchPlaceMode = 'slide';
+  }
+  updateTouchPlaceModeUI();
+}
+
+function updateTouchPlaceModeUI() {
+  const fine = state.touchPlaceMode === 'fine';
+  const btn = $('#m-place-mode');
+  if (btn) {
+    btn.classList.toggle('active', fine);
+    btn.setAttribute('aria-pressed', fine ? 'true' : 'false');
+    const title = t(fine ? 'touch.mode.buttonFine' : 'touch.mode.buttonSlide');
+    btn.title = title;
+    btn.setAttribute('aria-label', title);
+  }
+  const select = $('#ed-touch-mode');
+  if (select) select.value = state.touchPlaceMode;
+}
+
+function setTouchPlaceMode(mode, { quiet = false, persist = true } = {}) {
+  const next = mode === 'fine' ? 'fine' : 'slide';
+  if (persist) {
+    try { localStorage.setItem(TOUCH_PLACE_MODE_KEY, next); } catch { /* ignore */ }
+  }
+  if (state.touchPlaceMode === next) { updateTouchPlaceModeUI(); return; }
+  state.touchPlaceMode = next;
+  cancelFineTouchGesture({ suppress: true });
+  updateTouchPlaceModeUI();
+  if (!quiet) toast(t(next === 'fine' ? 'touch.mode.toastFine' : 'touch.mode.toastSlide'));
+}
+
+function toggleTouchPlaceMode() {
+  setTouchPlaceMode(state.touchPlaceMode === 'fine' ? 'slide' : 'fine');
+}
+
+function clearFineTouch({ keepHover = false } = {}) {
+  const had = !!state.fineTouch;
+  state.fineTouch = null;
+  const el = $('#touch-loupe');
+  if (el) el.classList.add('hidden');
+  if (had && !keepHover) {
+    state.hover = { cx: -1, cy: -1 };
+    state.mouseWorld = null;
+    requestRender();
+  }
+}
+
+function cancelFineTouchGesture({ suppress = false } = {}) {
+  if (state.touchIntent && state.touchIntent.fine) {
+    state.touchIntent = null;
+    if (suppress) state.touchGestureSuppressed = true;
+  }
+  clearFineTouch();
+}
+
+/** 精细摆放拖动时只更新目标位置与放大镜，不落子。 */
+function syncFineTouchPointer(e) {
+  const intent = state.touchIntent;
+  if (!intent || !intent.fine) return;
+  const world = screenToWorld(e.clientX, e.clientY);
+  const { cx, cy } = cellAt(world.x, world.y);
+  intent.x = e.clientX;
+  intent.y = e.clientY;
+  intent.cx = cx;
+  intent.cy = cy;
+  intent.world = { x: world.x, y: world.y };
+  state.mouseWorld = { x: world.x, y: world.y };
+  state.hover = { cx, cy };
+  if (state.fineTouch) {
+    state.fineTouch.clientX = e.clientX;
+    state.fineTouch.clientY = e.clientY;
+  }
+  requestRender();
+}
+
+/** 触摸放大镜：从主画布裁剪触点周围区域并叠加十字线与目标格。 */
+function renderTouchLoupe() {
+  const el = $('#touch-loupe');
+  if (!el) return;
+  if (!state.fineTouch || !state.level || !state.mouseWorld || !ctx) {
+    el.classList.add('hidden');
+    return;
+  }
+  el.classList.remove('hidden');
+  const cssSize = 128;
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  const backing = Math.round(cssSize * dpr);
+  if (el.width !== backing || el.height !== backing) {
+    el.width = backing;
+    el.height = backing;
+  }
+  const g = el.getContext('2d');
+  if (!g) return;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = '#111';
+  g.fillRect(0, 0, backing, backing);
+
+  const mainDpr = canvasDpr();
+  const scale = state.view.scale;
+  const tx = Math.round(-state.view.x * scale * mainDpr);
+  const ty = Math.round(-state.view.y * scale * mainDpr);
+  const mainScale = scale * mainDpr;
+  const worldSize = touchLoupeWorldSize({ scale, loupeSize: cssSize, cell: CELL });
+  const srcSize = worldSize * mainScale;
+  const centerX = state.mouseWorld.x * mainScale + tx;
+  const centerY = state.mouseWorld.y * mainScale + ty;
+  const sx = centerX - srcSize / 2;
+  const sy = centerY - srcSize / 2;
+  const x0 = Math.max(0, sx);
+  const y0 = Math.max(0, sy);
+  const x1 = Math.min(canvas.width, sx + srcSize);
+  const y1 = Math.min(canvas.height, sy + srcSize);
+  if (x1 > x0 && y1 > y0 && srcSize > 0) {
+    const dx = ((x0 - sx) / srcSize) * backing;
+    const dy = ((y0 - sy) / srcSize) * backing;
+    const dw = ((x1 - x0) / srcSize) * backing;
+    const dh = ((y1 - y0) / srcSize) * backing;
+    g.imageSmoothingEnabled = false;
+    g.imageSmoothingQuality = 'low';
+    g.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, dx, dy, dw, dh);
+  }
+
+  const unit = backing / cssSize;
+  const mid = backing / 2;
+  g.lineCap = 'butt';
+  g.strokeStyle = 'rgba(0,0,0,.85)';
+  g.lineWidth = 3 * unit;
+  g.beginPath();
+  g.moveTo(mid, 0);
+  g.lineTo(mid, backing);
+  g.moveTo(0, mid);
+  g.lineTo(backing, mid);
+  g.stroke();
+  g.strokeStyle = '#fff';
+  g.lineWidth = Math.max(1, 1.25 * unit);
+  g.beginPath();
+  g.moveTo(mid, 0);
+  g.lineTo(mid, backing);
+  g.moveTo(0, mid);
+  g.lineTo(backing, mid);
+  g.stroke();
+
+  if (state.hover && state.hover.cx >= 0 && state.hover.cy >= 0 && srcSize > 0) {
+    const cellX = state.hover.cx * CELL * mainScale + tx;
+    const cellY = state.hover.cy * CELL * mainScale + ty;
+    const cellSide = CELL * mainScale;
+    const lx = ((cellX - sx) / srcSize) * backing;
+    const ly = ((cellY - sy) / srcSize) * backing;
+    const ls = (cellSide / srcSize) * backing;
+    g.strokeStyle = 'rgba(0,0,0,.85)';
+    g.lineWidth = 3.5 * unit;
+    g.strokeRect(lx, ly, ls, ls);
+    g.strokeStyle = '#ffd84d';
+    g.lineWidth = 2 * unit;
+    g.strokeRect(lx, ly, ls, ls);
+  }
+
+  const sr = stage.getBoundingClientRect();
+  const gap = 18;
+  const fingerX = state.fineTouch.clientX - sr.left;
+  const fingerY = state.fineTouch.clientY - sr.top;
+  let left = fingerX - cssSize / 2;
+  let top = fingerY - cssSize - gap;
+  if (top < 8) top = fingerY + gap;
+  left = Math.min(Math.max(8, left), Math.max(8, sr.width - cssSize - 8));
+  top = Math.min(Math.max(8, top), Math.max(8, sr.height - cssSize - 8));
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+}
+
 function onCanvasPointerDown(e) {
   if (!state.level) return;
   if (e.pointerType === 'touch' && !e.__touchReplay) {
@@ -8690,6 +8906,7 @@ function onCanvasPointerDown(e) {
       cancelRegionDrag();
       finishObjectDrag();
       finishAutopairDrag();
+      clearFineTouch();
       state.touchIntent = null;
       state.lastPointerDown = null;
       state.touchGestureSuppressed = true;
@@ -8723,6 +8940,7 @@ function onCanvasPointerDown(e) {
   }
   if (e.pointerType === 'touch' && !e.__touchReplay) {
     // 单指触碰先不落子：确认不是双指缩放后再执行
+    const fine = isFineTouchModeActive();
     state.touchIntent = {
       pointerId: e.pointerId,
       x: e.clientX,
@@ -8731,7 +8949,13 @@ function onCanvasPointerDown(e) {
       cy,
       world: { x: world.x, y: world.y },
       altKey: e.altKey,
+      fine,
     };
+    if (fine) {
+      state.fineTouch = { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY };
+      state.hover = { cx, cy };
+      requestRender();
+    }
     return;
   }
   if (e.button === 0) {
@@ -8867,6 +9091,10 @@ canvas.addEventListener('pointermove', (e) => {
   if (state.pinch) return;
   if (e.pointerType === 'touch' && state.touchGestureSuppressed) return;
   if (e.pointerType === 'touch' && state.touchIntent && state.touchIntent.pointerId === e.pointerId) {
+    if (state.touchIntent.fine) {
+      syncFineTouchPointer(e);
+      return;
+    }
     if (!shouldCommitTouchIntent(state.touchIntent, {
       pointerCount: state.touchPointers.size,
       x: e.clientX,
@@ -8950,6 +9178,7 @@ function endPointer(e) {
       state.touchGestureSuppressed = false;
       state.pointerDown = false;
       state.touchIntent = null;
+      clearFineTouch();
     }
   } else if (!e || e.pointerType !== 'touch') {
     state.pointerDown = false;
@@ -8982,7 +9211,12 @@ function endPointer(e) {
 
 canvas.addEventListener('pointerup', (e) => {
   if (e.pointerType === 'touch' && state.touchIntent && state.touchIntent.pointerId === e.pointerId) {
-    if (shouldCommitTouchIntent(state.touchIntent, { pointerCount: state.touchPointers.size, ended: true })) {
+    if (state.touchIntent.fine) {
+      syncFineTouchPointer(e);
+      if (state.touchPointers.size === 1 && !state.touchGestureSuppressed) commitTouchIntent();
+      else state.touchIntent = null;
+      clearFineTouch();
+    } else if (shouldCommitTouchIntent(state.touchIntent, { pointerCount: state.touchPointers.size, ended: true })) {
       commitTouchIntent();
     } else {
       state.touchIntent = null;
@@ -9013,6 +9247,7 @@ canvas.addEventListener('pointerup', (e) => {
   endPointer(e);
 });
 canvas.addEventListener('pointercancel', (e) => {
+  if (e && e.pointerType === 'touch') cancelFineTouchGesture();
   if (e && e.pointerType === 'touch' && state.touchIntent && state.touchIntent.pointerId === e.pointerId) state.touchIntent = null;
   cancelRegionDrag();
   cancelPendingClick();
@@ -9084,6 +9319,7 @@ $('#chk-solid').onchange = (e) => setShowSolid(e.target.checked);
 $('#btn-select').onclick = toggleSelectionMode;
 $('#btn-pan-mode').onclick = togglePanMode;
 $('#m-pan-mode').onclick = togglePanMode;
+$('#m-place-mode').onclick = toggleTouchPlaceMode;
 $('#btn-imitator').onclick = toggleImitatorMode;
 $('#btn-autopair').onclick = toggleAutopair;
 $('#imitator-block-input').onchange = (e) => setImitatorBlock(e.target.value);
@@ -9145,6 +9381,18 @@ function isMobileLayout() {
   return !!(window.matchMedia && window.matchMedia('(max-width: 860px)').matches);
 }
 
+/** 是否显示触摸摆放模式设置：窄屏布局或移动端 UA/触屏平台。 */
+function isMobileTouchUi() {
+  if (isMobileLayout()) return true;
+  if (typeof navigator === 'undefined') return false;
+  const uaData = navigator.userAgentData;
+  return detectMobilePlatform({
+    mobile: uaData && uaData.mobile,
+    userAgent: navigator.userAgent || '',
+    maxTouchPoints: navigator.maxTouchPoints || 0,
+  });
+}
+
 function setSidebarVisible(side, visible) {
   document.body.classList.toggle(`hide-${side}`, !visible);
   try { localStorage.setItem(SIDEBAR_KEYS[side], visible ? '1' : '0'); } catch { /* ignore */ }
@@ -9193,6 +9441,7 @@ function onLangChange() {
   updateDeleteModeUI();
   updateImitatorUI();
   updatePanModeUI();
+  updateTouchPlaceModeUI();
   updateThemeButton();
   buildLevelPane();
   buildEditorPane();
@@ -9511,6 +9760,7 @@ initTheme();
 initRenderPrefs();
 loadShowCodePref();
 applyStatic(document);
+loadTouchPlaceModePref();
 initSidebarPrefs();
 updateDocumentTitle();
 updateSelectionUI();
