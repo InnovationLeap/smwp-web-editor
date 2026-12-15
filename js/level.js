@@ -238,6 +238,20 @@ export class Level {
   get cellsX() { return Math.floor(this.width / 32) + 1; }
   get cellsY() { return Math.floor(this.height / 32) + 1; }
 
+  /**
+   * 房间内可摆放方块的列/行数（不含 GM 网格多出的 1 列/1 行边界）。
+   * 网格的边界列/行是存储格式的一部分，但方块不允许摆到关卡界外；其他物件仍可越界。
+   */
+  get blockCols() { return Math.max(0, Math.floor(this.width / 32)); }
+  get blockRows() { return Math.max(0, Math.floor(this.height / 32)); }
+
+  /** 方块格是否在关卡房间范围内（界外方块不写入/不摆放；旧档已有界外方块仍可读取与删除） */
+  isBlockInside(cx, cy) {
+    const x = Math.trunc(Number(cx));
+    const y = Math.trunc(Number(cy));
+    return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < this.blockCols && y < this.blockRows;
+  }
+
   static parse(text, fileName = '') {
     const lv = new Level();
     lv.fileName = fileName;

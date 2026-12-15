@@ -1257,8 +1257,12 @@ export function autopairPlan(level, groupId, cx, cy) {
   const group = AUTOPAIR_GROUPS[String(groupId)];
   if (!group) return { ok: false, reason: 'none', cells: [] };
   const cells = group.cells.map(([dx, dy, id]) => ({ x: cx + dx, y: cy + dy, id }));
-  if (group.edge && (cx >= level.cellsX - 1 || cy >= level.cellsY - 1)) return { ok: false, reason: 'edge', cells };
-  if (cells.some((c) => c.x < 0 || c.y < 0 || c.x >= level.cellsX || c.y >= level.cellsY)) return { ok: false, reason: 'bounds', cells };
+  // 方块只允许落在房间内（blockCols/blockRows，不含 GM 网格多出的边界列/行）
+  const cols = Number.isFinite(level.blockCols) ? level.blockCols : level.cellsX - 1;
+  const rows = Number.isFinite(level.blockRows) ? level.blockRows : level.cellsY - 1;
+  // 城堡砖组（8/68）不能贴右边缘（基格在最后一列）；GM 的 y 边缘判定对应网格边界行
+  if (group.edge && (cx >= cols - 1 || cy >= rows)) return { ok: false, reason: 'edge', cells };
+  if (cells.some((c) => c.x < 0 || c.y < 0 || c.x >= cols || c.y >= rows)) return { ok: false, reason: 'bounds', cells };
   if (group.overlap) {
     const ids = new Set(group.cells.map((c) => c[2]));
     for (const c of cells) {

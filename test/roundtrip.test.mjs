@@ -387,6 +387,28 @@ test('FIX-06 setCell 拒绝负坐标并同步网格尺寸，FIX-02/FIX-07 面板
   assert.equal(isValidPlaceableObject(0, 1), true);
 });
 
+test('方块边界：房间内才可摆放；边界列/行仅作为存储保留区，物件仍可越界', () => {
+  const lv = Level.parse(blankLevelText(), 'bounds.smwl');
+  assert.equal(lv.width, 3200);
+  assert.equal(lv.height, 480);
+  assert.equal(lv.cellsX, 101); // GM 网格含 +1 边界列
+  assert.equal(lv.cellsY, 16);  // GM 网格含 +1 边界行
+  assert.equal(lv.blockCols, 100);
+  assert.equal(lv.blockRows, 15);
+  assert.equal(lv.isBlockInside(0, 0), true);
+  assert.equal(lv.isBlockInside(99, 14), true);
+  assert.equal(lv.isBlockInside(100, 5), false); // 房间右界外（存储边界列）
+  assert.equal(lv.isBlockInside(5, 15), false);  // 房间下界外（存储边界行）
+  assert.equal(lv.isBlockInside(-1, 0), false);
+  assert.equal(lv.isBlockInside(0, -1), false);
+  // setCell 仍保留 +1 边界存储能力，供旧档读取/删除；界面摆放由 isBlockInside 拦
+  assert.equal(lv.setCell(100, 5, 7), true);
+  assert.equal(lv.cell(100, 5), 7);
+  // 其他物件越界仍可写入（不存进网格）
+  lv.addItem({ cat: 0, code: 1, x: 3300, y: 480, extra: '', raw: '', dirty: true });
+  assert.equal(lv.items.length, 1);
+});
+
 test('调色板分页布局遵循 GM82 前端（6x4、标记含首格 PASSAGE 与运输桥）', () => {
   const tag = (slot) => (slot === null ? null
     : slot.kind === 'pipe' ? 'PIPE'
@@ -811,6 +833,18 @@ test('EDIT-12 方块自动配对：44 组数据、16 组映射、落点计划与
   lv.setCell(2, 2, 5);
   plan = autopairPlan(lv, 2, 2, 2);
   assert.equal(plan.ok, true);
+  // 房间边界：8/68 不能贴右边缘（基格最后一列）；倒数第二列可放；非边缘组合在房间最后一列越界
+  plan = autopairPlan(lv, 8, lv.blockCols - 1, 5);
+  assert.equal(plan.reason, 'edge');
+  plan = autopairPlan(lv, 8, lv.blockCols - 2, 5);
+  assert.equal(plan.ok, true);
+  plan = autopairPlan(lv, 68, 10, lv.blockRows);
+  assert.equal(plan.reason, 'edge');
+  plan = autopairPlan(lv, 68, 10, lv.blockRows - 1);
+  assert.equal(plan.ok, true);
+  plan = autopairPlan(lv, 2, lv.blockCols - 1, 2);
+  assert.equal(plan.ok, false);
+  assert.equal(plan.reason, 'bounds');
 });
 
 test('PARAM-13 光照位映射：面板物品位号、共享位、额外 59–68 与 71 位字符串', () => {

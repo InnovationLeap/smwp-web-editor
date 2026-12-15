@@ -6431,6 +6431,15 @@ function drawHover(lv) {
   }
   if (state.tool.kind === 'block') {
     if (drawAutopairHover(lv, cx, cy)) return;
+    if (!lv.isBlockInside(cx, cy)) {
+      // 方块不允许摆到界外：红框提示，不显示落子预览
+      ctx.fillStyle = 'rgba(224, 96, 96, .22)';
+      ctx.fillRect(cx * CELL, cy * CELL, CELL, CELL);
+      ctx.strokeStyle = '#e06060';
+      ctx.lineWidth = 1.5 / scale;
+      ctx.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
+      return;
+    }
     const id = state.tool.id;
     const info = MANIFEST.blockCells[String(id)];
     const img = getImage('s_blocks_sheet', 0);
@@ -6855,17 +6864,20 @@ function copySelection() {
 
 function clampBlockOffset(blocks, dx, dy, lv) {
   if (!blocks.length) return [dx, dy];
+  // 只对原本在房间内的方块做边界钳制；旧档界外方块在粘贴时会按目标界内与否跳过
+  const movable = blocks.filter((b) => lv.isBlockInside(b.cx, b.cy));
+  if (!movable.length) return [dx, dy];
   let minc = Infinity;
   let maxc = -Infinity;
   let minr = Infinity;
   let maxr = -Infinity;
-  for (const b of blocks) {
+  for (const b of movable) {
     minc = Math.min(minc, b.cx);
     maxc = Math.max(maxc, b.cx);
     minr = Math.min(minr, b.cy);
     maxr = Math.max(maxr, b.cy);
   }
-  return [Math.max(-minc, Math.min(lv.cellsX - 1 - maxc, dx)), Math.max(-minr, Math.min(lv.cellsY - 1 - maxr, dy))];
+  return [Math.max(-minc, Math.min(lv.blockCols - 1 - maxc, dx)), Math.max(-minr, Math.min(lv.blockRows - 1 - maxr, dy))];
 }
 
 function planPaste(clip, dxCells, dyCells, createItems) {
@@ -6876,7 +6888,7 @@ function planPaste(clip, dxCells, dyCells, createItems) {
   for (const b of clip.blocks) {
     const tx = b.cx + bdx;
     const ty = b.cy + bdy;
-    if (tx < 0 || ty < 0 || tx >= lv.cellsX || ty >= lv.cellsY) continue;
+    if (!lv.isBlockInside(tx, ty)) continue;
     blocks.push({ cx: tx, cy: ty, id: b.id });
     const old = lv.cell(tx, ty);
     if (old !== b.id) blockChanges.push({ cx: tx, cy: ty, old, new: b.id });
@@ -7028,7 +7040,10 @@ function commitSelectionMove(drag) {
     newItems.push(next);
   }
   const oldBlocks = sel.blocks.map((b) => ({ ...b }));
-  const newBlocks = oldBlocks.map((b) => ({ ...b, cx: b.cx + dxB, cy: b.cy + dyB }));
+  // 只移动原本在房间内的方块；旧档界外方块保持原位（仍可删除/单独处理）
+  const movableOld = oldBlocks.filter((b) => lv.isBlockInside(b.cx, b.cy));
+  const fixedBlocks = oldBlocks.filter((b) => !lv.isBlockInside(b.cx, b.cy));
+  const newBlocks = [...fixedBlocks, ...movableOld.map((b) => ({ ...b, cx: b.cx + dxB, cy: b.cy + dyB }))];
   const affected = new Map();
   for (const b of oldBlocks) affected.set(b.cx + ',' + b.cy, lv.cell(b.cx, b.cy));
   for (const b of newBlocks) if (!affected.has(b.cx + ',' + b.cy)) affected.set(b.cx + ',' + b.cy, lv.cell(b.cx, b.cy));
@@ -7160,20 +7175,26 @@ function selectionPointerMove(e) {
   if (sel.moveDrag) {
     const mv = sel.moveDrag;
     if (sel.blocks.length && lv) {
-      let minc = Infinity;
-      let maxc = -Infinity;
-      let minr = Infinity;
-      let maxr = -Infinity;
-      for (const b of sel.blocks) {
-        minc = Math.min(minc, b.cx);
-        maxc = Math.max(maxc, b.cx);
-        minr = Math.min(minr, b.cy);
-        maxr = Math.max(maxr, b.cy);
-      }
+      const movable = sel.blocks.filter((b) => lv.isBlockInside(b.cx, b.cy));
       const rawx = Math.floor((world.x - mv.startWorld.x + 0.01) / CELL);
       const rawy = Math.floor((world.y - mv.startWorld.y + 0.01) / CELL);
-      mv.dxBlocks = Math.max(-minc, Math.min(lv.cellsX - 1 - maxc, rawx));
-      mv.dyBlocks = Math.max(-minr, Math.min(lv.cellsY - 1 - maxr, rawy));
+      if (movable.length) {
+        let minc = Infinity;
+        let maxc = -Infinity;
+        let minr = Infinity;
+        let maxr = -Infinity;
+        for (const b of movable) {
+          minc = Math.min(minc, b.cx);
+          maxc = Math.max(maxc, b.cx);
+          minr = Math.min(minr, b.cy);
+          maxr = Math.max(maxr, b.cy);
+        }
+        mv.dxBlocks = Math.max(-minc, Math.min(lv.blockCols - 1 - maxc, rawx));
+        mv.dyBlocks = Math.max(-minr, Math.min(lv.blockRows - 1 - maxr, rawy));
+      } else {
+        mv.dxBlocks = 0;
+        mv.dyBlocks = 0;
+      }
     } else {
       mv.dxBlocks = 0;
       mv.dyBlocks = 0;
@@ -7341,15 +7362,15 @@ function beginStroke() {
 
 function paintCell(cx, cy, id) {
   const lv = state.level;
-  if (!lv) return;
-  if (cx < 0 || cy < 0 || cx >= lv.cellsX || cy >= lv.cellsY) return;
+  if (!lv || !lv.isBlockInside(cx, cy)) return false;
   const old = lv.cell(cx, cy);
-  if (old === id) return;
+  if (old === id) return false;
   const key = `${cx},${cy}`;
   if (!state.stroke.changes.has(key)) state.stroke.changes.set(key, old);
   state.stroke.redo.set(key, id);
   lv.setCell(cx, cy, id);
   requestRender();
+  return true;
 }
 
 function endStroke() {
@@ -7805,6 +7826,10 @@ function cancelPendingClick() {
 function commitPendingClick(pending) {
   if (!pending) return;
   if (pending.kind === 'block') {
+    if (!state.level || !state.level.isBlockInside(pending.cx, pending.cy)) {
+      toast(t('toast.blockOutOfBounds'), true);
+      return;
+    }
     beginStroke();
     paintCell(pending.cx, pending.cy, pending.id);
     if (!state.pointerDown) endStroke();
@@ -7937,6 +7962,10 @@ canvas.addEventListener('pointerdown', (e) => {
       }
     }
     if (state.tool.kind === 'block') {
+      if (!state.level.isBlockInside(cx, cy)) {
+        toast(t('toast.blockOutOfBounds'), true);
+        return;
+      }
       beginStroke();
       paintCell(cx, cy, state.tool.id);
     } else if (state.tool.kind === 'object') {
@@ -8641,5 +8670,5 @@ globalThis.SMWP_EDITOR = {
     for (const b of bytes) s += String.fromCharCode(b);
     return btoa(s);
   },
-  addBlock: (cx, cy, id) => state.level && state.level.setCell(cx, cy, id),
+  addBlock: (cx, cy, id) => (state.level && state.level.isBlockInside(cx, cy) ? state.level.setCell(cx, cy, id) : false),
 };
