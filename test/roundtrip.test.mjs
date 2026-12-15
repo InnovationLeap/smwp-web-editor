@@ -15,10 +15,11 @@ import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
 import { shouldCommitTouchIntent, isFineTouchPlacement, touchLoupeWorldSize } from '../js/touch.js';
 import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, toggleRecentPin, recentEntryMatchesTool } from '../js/recent.js';
-import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue } from '../js/stepwizard.js';
+import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue, WIZARD_STEP_OPTIONS, normalizeWizardStep, firstStepMultiple, quantizeStepValue, stepRangeValue } from '../js/stepwizard.js';
 import { detectMobilePlatform } from '../js/platform.js';
 import { AUTOPAIR_GROUPS, AUTOPAIR_CHECKS, autopairCheckFor, autopairChoiceValid, autopairPlan } from '../js/autopair.js';
 import { lightBitForItem, normalizeLightString, toggleLightBitInString, countLitBits, EXTRA_LIGHT_BITS } from '../js/lighting.js';
+import { easeInOutCubic, interpolateCubic } from '../js/camera.js';
 import {
   KEY_ACTIONS, makeDefaultBindings, eventToBinding, bindingLabel, findBindingConflict,
   reservedReason, normalizeBindings, listBindingConflicts,
@@ -592,6 +593,25 @@ test('探照灯 / 金飞龟 / 跳乌龟分步放置的几何与参数边界', ()
   assert.equal(clampStepValue(-500, -99, 99), -99);
   assert.equal(clampStepValue(500, 1, 360), 360);
   assert.equal(clampStepValue(12.9, 1, 360), 12);
+  // 分步参数面板的步进档位：吸附到 step 的倍数（不是 min + n*step），方向键移动到下一个倍数
+  assert.deepEqual(WIZARD_STEP_OPTIONS, [1, 4, 8, 16, 32]);
+  assert.equal(normalizeWizardStep(16), 16);
+  assert.equal(normalizeWizardStep('32'), 32);
+  assert.equal(normalizeWizardStep(7), 1);
+  assert.equal(firstStepMultiple(1, 16), 16);
+  assert.equal(firstStepMultiple(-99, 16), -96);
+  assert.equal(quantizeStepValue(45, 0, 999, 16), 48);
+  assert.equal(quantizeStepValue(45, 1, 999, 32), 32);
+  assert.equal(quantizeStepValue(1, 1, 999, 16), 16);
+  assert.equal(quantizeStepValue(999, 1, 999, 16), 992);
+  assert.equal(stepRangeValue(1, 1, 999, 16, 1), 16);
+  assert.equal(stepRangeValue(1, 1, 999, 16, -1), 1);
+  assert.equal(stepRangeValue(16, 1, 999, 16, 1), 32);
+  assert.equal(stepRangeValue(16, 1, 999, 16, -1), 16);
+  assert.equal(stepRangeValue(45, 0, 999, 16, 1), 48);
+  assert.equal(stepRangeValue(45, 0, 999, 16, -1), 32);
+  assert.equal(stepRangeValue(48, 0, 999, 16, 1), 64);
+  assert.equal(stepRangeValue(48, 0, 999, 16, -1), 32);
 });
 
 test('设备平台识别：移动 UA、iPadOS 触屏与桌面端', () => {
@@ -1150,4 +1170,18 @@ test('物件越界虚线：按保存坐标补正换算边界，未越界的轴�
   assert.deepEqual(storageLimitGuideLines(1, 1, -1000, 0), { x: -999, y: null });
   assert.deepEqual(storageLimitGuideLines(1, 1, -999, 0), { x: null, y: null });
   assert.deepEqual(storageLimitGuideLines(1, 1, 62000, 0), { x: 61999, y: null });
+});
+
+test('摆放镜头过渡使用三次缓动插值', () => {
+  assert.equal(easeInOutCubic(0), 0);
+  assert.equal(easeInOutCubic(0.5), 0.5);
+  assert.equal(easeInOutCubic(1), 1);
+  assert.equal(easeInOutCubic(-1), 0);
+  assert.equal(easeInOutCubic(2), 1);
+  assert.ok(easeInOutCubic(0.25) < 0.25);
+  assert.ok(easeInOutCubic(0.75) > 0.75);
+  assert.ok(Math.abs(easeInOutCubic(0.25) + easeInOutCubic(0.75) - 1) < 1e-9);
+  assert.deepEqual(interpolateCubic({ x: 0, y: 100 }, { x: 200, y: -100 }, 0), { x: 0, y: 100 });
+  assert.deepEqual(interpolateCubic({ x: 0, y: 100 }, { x: 200, y: -100 }, 0.5), { x: 100, y: 0 });
+  assert.deepEqual(interpolateCubic({ x: 0, y: 100 }, { x: 200, y: -100 }, 1), { x: 200, y: -100 });
 });

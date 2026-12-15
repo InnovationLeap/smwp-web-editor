@@ -25,7 +25,11 @@ import {
   reservedReason, normalizeBindings, listBindingConflicts,
 } from './keyconfig.js';
 import { shouldCommitTouchIntent, isFineTouchPlacement, touchLoupeWorldSize } from './touch.js';
-import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue } from './stepwizard.js';
+import {
+  orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue,
+  WIZARD_STEP_OPTIONS, normalizeWizardStep, firstStepMultiple, quantizeStepValue, stepRangeValue,
+} from './stepwizard.js';
+import { interpolateCubic } from './camera.js';
 import { detectMobilePlatform } from './platform.js';
 import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, toggleRecentPin, recentEntryMatchesTool } from './recent.js';
 
@@ -131,6 +135,7 @@ const state = {
   stroke: null,
   objectDrag: null,
   panning: null,
+  viewAnim: null,
   spaceDown: false,
   panMode: false,
   touchPointers: new Map(),
@@ -151,6 +156,7 @@ const state = {
   storageLimitHoverKey: '',
   flameWizard: null,
   placeWizard: null,
+  placeWizardStep: 1,
   scenePreview: null,
   fluidPlace: { type: 0, target: 0, velocity: 1 },
   bgmAudio: null,
@@ -236,6 +242,7 @@ const SHOW_WATER_KEY = 'smwp.showWater';
 const OBJECT_OFFSET_KEY = 'smwp.objectOffset';
 const KEYBINDINGS_KEY = 'smwp.keybindings';
 const PAN_MODE_KEY = 'smwp.panMode';
+const WIZARD_STEP_KEY = 'smwp.wizardStep';
 
 function initRenderPrefs() {
   try {
@@ -253,6 +260,8 @@ function initRenderPrefs() {
     state.objOffset = localStorage.getItem(OBJECT_OFFSET_KEY) !== '0';
     try { localStorage.removeItem('smwp.autopair'); } catch { /* 旧版自动配对开关偏好已废弃 */ }
     state.panMode = localStorage.getItem(PAN_MODE_KEY) === '1';
+    const ws = localStorage.getItem(WIZARD_STEP_KEY);
+    if (ws != null) state.placeWizardStep = normalizeWizardStep(ws);
     loadKeyBindings();
     const hl = localStorage.getItem(HISTORY_LIMIT_KEY);
     if (hl != null && Number.isFinite(Number(hl))) state.historyLimit = Math.max(0, Math.min(50, Math.trunc(Number(hl))));
@@ -1178,6 +1187,25 @@ function placeWizardAnimated(w) {
   return false;
 }
 
+const VIEW_PAN_MS = 320;
+
+/** 用三次缓动把镜头从当前位置平滑移到目标位置；手动改镜头会自动取消。 */
+function startViewPan(toX, toY) {
+  if (!Number.isFinite(toX) || !Number.isFinite(toY)) return;
+  const fromX = state.view.x;
+  const fromY = state.view.y;
+  if (Math.abs(fromX - toX) < 0.01 && Math.abs(fromY - toY) < 0.01) {
+    state.viewAnim = null;
+    return;
+  }
+  state.viewAnim = {
+    fromX, fromY, toX, toY,
+    start: nowMs(), duration: VIEW_PAN_MS,
+    lastX: fromX, lastY: fromY, lastScale: state.view.scale,
+  };
+  requestRender();
+}
+
 /** 分步放置时把物件中心移到面板未覆盖的区域，方便观察轨道/运动预览。 */
 function panWizardIntoFreeArea() {
   const w = state.placeWizard;
@@ -1210,10 +1238,10 @@ function panWizardIntoFreeArea() {
   const worldX = w.cx * CELL + CELL / 2;
   const worldY = w.cy * CELL + CELL / 2;
   const scale = state.view.scale;
-  state.view.x = worldX - (targetX - canvasRect.left) / scale;
-  state.view.y = worldY - (targetY - canvasRect.top) / scale;
-  updateZoomLabel();
-  requestRender();
+  startViewPan(
+    worldX - (targetX - canvasRect.left) / scale,
+    worldY - (targetY - canvasRect.top) / scale,
+  );
 }
 
 
@@ -1378,15 +1406,36 @@ function handleStepToolLeftClick(code, cx, cy) {
   requestRender();
 }
 
+function setPlaceWizardStep(step) {
+  const v = normalizeWizardStep(step);
+  if (state.placeWizardStep === v) return;
+  state.placeWizardStep = v;
+  try { localStorage.setItem(WIZARD_STEP_KEY, String(v)); } catch { /* ignore */ }
+  const el = $('#wizard-panel');
+  if (!el) return;
+  for (const btn of el.querySelectorAll('.wizard-step-btn')) {
+    const on = Number(btn.dataset.step) === v;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  for (const num of el.querySelectorAll('input.wizard-number')) {
+    const trueMin = Number(num.dataset.trueMin);
+    num.min = String(firstStepMultiple(Number.isFinite(trueMin) ? trueMin : 0, v));
+    num.step = String(v);
+  }
+}
+
 function adjustPlaceWizardWheel(dir) {
   const w = state.placeWizard;
   if (!w) return false;
+  const step = normalizeWizardStep(state.placeWizardStep);
+  const delta = dir * step;
   if (w.code === 20 && w.stage === 'speed') {
-    w.speed = wrapSpinSpeed(w.speed, dir);
+    w.speed = wrapSpinSpeed(w.speed, delta);
   } else if (w.code === 20 && w.stage === 'petalSpeed') {
-    w.radiusSpeed = clampStepValue(w.radiusSpeed + dir, -99, 99);
+    w.radiusSpeed = clampStepValue(w.radiusSpeed + delta, -99, 99);
   } else if (w.code === 39 && w.stage === 'count') {
-    w.count = clampStepValue(w.count + dir, 1, 360);
+    w.count = clampStepValue(w.count + delta, 1, 360);
   } else {
     return false;
   }
@@ -1443,6 +1492,29 @@ function renderPlaceWizardPanel() {
 
   const refreshHint = () => { hint.textContent = stepWizardHint(w); };
 
+  const stepRow = document.createElement('div');
+  stepRow.className = 'wizard-step-row';
+  stepRow.setAttribute('role', 'group');
+  stepRow.setAttribute('aria-label', t('wizard.stepTitle'));
+  const stepLabel = document.createElement('span');
+  stepLabel.className = 'wizard-step-label';
+  stepLabel.textContent = t('wizard.step');
+  stepLabel.title = t('wizard.stepTitle');
+  stepRow.appendChild(stepLabel);
+  for (const step of WIZARD_STEP_OPTIONS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'wizard-step-btn' + (state.placeWizardStep === step ? ' active' : '');
+    btn.textContent = String(step);
+    btn.dataset.step = String(step);
+    btn.title = `${step}px`;
+    btn.setAttribute('aria-pressed', state.placeWizardStep === step ? 'true' : 'false');
+    btn.setAttribute('aria-label', `${t('wizard.step')} ${step}px`);
+    btn.onclick = () => setPlaceWizardStep(step);
+    stepRow.appendChild(btn);
+  }
+  el.appendChild(stepRow);
+
   if (w.code === 20) {
     addWizardCheck(el, t('spot.petal'), w.isPetal, (checked) => {
       w.isPetal = checked;
@@ -1494,9 +1566,10 @@ function renderPlaceWizardPanel() {
     const num = document.createElement('input');
     num.type = 'number';
     num.className = 'wizard-number';
-    num.min = String(f.min);
+    num.dataset.trueMin = String(f.min);
+    num.min = String(firstStepMultiple(f.min, state.placeWizardStep));
     num.max = String(f.max);
-    num.step = '1';
+    num.step = String(state.placeWizardStep);
     num.value = String(f.get());
     num.setAttribute('aria-label', t(f.labelKey));
     headRow.appendChild(num);
@@ -1510,9 +1583,24 @@ function renderPlaceWizardPanel() {
     range.setAttribute('aria-label', t(f.labelKey));
     row.appendChild(range);
     range.addEventListener('input', () => {
-      const v = clampStepValue(range.value, f.min, f.max);
+      const raw = clampStepValue(range.value, f.min, f.max);
+      const v = clampStepValue(quantizeStepValue(raw, f.min, f.max, state.placeWizardStep), f.min, f.max);
       f.set(v);
       num.value = String(v);
+      range.value = String(v);
+      refreshHint();
+      requestRender();
+    });
+    range.addEventListener('keydown', (e) => {
+      let direction = 0;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') direction = -1;
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') direction = 1;
+      if (!direction) return;
+      e.preventDefault();
+      const v = stepRangeValue(range.value, f.min, f.max, state.placeWizardStep, direction);
+      f.set(v);
+      num.value = String(v);
+      range.value = String(v);
       refreshHint();
       requestRender();
     });
@@ -2024,6 +2112,7 @@ function fitView() {
   const pad = 24;
   const scale = Math.min((w - pad) / Math.max(1, lv.width), (h - pad) / Math.max(1, lv.height), 2);
   const s = Math.max(0.05, scale);
+  state.viewAnim = null;
   state.view = {
     x: (lv.width - (w / s)) / 2,
     y: (lv.height - (h / s)) / 2,
@@ -8477,6 +8566,27 @@ function loop(now) {
   if (state.storageLimitWarn) {
     if (tNow >= state.storageLimitWarn.start + state.storageLimitWarn.duration) state.storageLimitWarn = null;
     requestRender();
+  }
+  if (state.viewAnim) {
+    const anim = state.viewAnim;
+    if (state.view.x !== anim.lastX || state.view.y !== anim.lastY || state.view.scale !== anim.lastScale) {
+      // 用户或其他操作改了镜头：取消本次过渡，避免抢占新位置
+      state.viewAnim = null;
+    } else {
+      const t = (tNow - anim.start) / anim.duration;
+      if (t >= 1) {
+        state.view.x = anim.toX;
+        state.view.y = anim.toY;
+        state.viewAnim = null;
+      } else {
+        const p = interpolateCubic({ x: anim.fromX, y: anim.fromY }, { x: anim.toX, y: anim.toY }, t);
+        state.view.x = p.x;
+        state.view.y = p.y;
+        anim.lastX = p.x;
+        anim.lastY = p.y;
+      }
+      requestRender();
+    }
   }
   if (state.fitPending && stage.clientWidth > 40) fitView();
   if (state.needsRender) {

@@ -1,5 +1,53 @@
 /** 分步放置（探照灯 20 / 金飞龟 39 / 跳乌龟 35）的纯计算辅助。 */
 
+/** 分步参数面板可选的调节步进。 */
+export const WIZARD_STEP_OPTIONS = Object.freeze([1, 4, 8, 16, 32]);
+
+/** 把步进值归一化为可选项；未知值回退到 fallback。 */
+export function normalizeWizardStep(value, fallback = 1) {
+  const n = Number(value);
+  return WIZARD_STEP_OPTIONS.includes(n) ? n : fallback;
+}
+
+/** 返回不小于 min 的最小 step 倍数（用于数字框把步进基点对齐到 0）。 */
+export function firstStepMultiple(min, step) {
+  const s = normalizeWizardStep(step);
+  const base = Number(min) || 0;
+  return Math.ceil(base / s) * s;
+}
+
+/** 把值吸附到 [min,max] 内最接近的 step 倍数。 */
+export function quantizeStepValue(value, min, max, step) {
+  const s = normalizeWizardStep(step);
+  const lo = Number(min) || 0;
+  const hi = Number.isFinite(Number(max)) ? Number(max) : lo;
+  const first = firstStepMultiple(lo, s);
+  const last = Math.floor(hi / s) * s;
+  if (first > last) return clampStepValue(lo, lo, hi);
+  const v = Number(value);
+  const raw = Number.isFinite(v) ? v : first;
+  return clampStepValue(Math.round(raw / s) * s, first, last);
+}
+
+/** 键盘方向步进：移动到指定方向的下一个 step 倍数；该方向没有有效倍数时保持当前值。 */
+export function stepRangeValue(value, min, max, step, direction) {
+  const s = normalizeWizardStep(step);
+  const lo = Number(min) || 0;
+  const hi = Number.isFinite(Number(max)) ? Number(max) : lo;
+  const first = firstStepMultiple(lo, s);
+  const last = Math.floor(hi / s) * s;
+  const current = clampStepValue(value, lo, hi);
+  if (first > last) return current;
+  if (direction > 0) {
+    let next = Math.ceil(current / s) * s;
+    if (next <= current + 1e-9) next += s;
+    return next <= last ? next : current;
+  }
+  let prev = Math.floor(current / s) * s;
+  if (prev >= current - 1e-9) prev -= s;
+  return prev >= first ? prev : current;
+}
+
 /** 由物件中心格与目标格计算轨道半径（像素，向下取整，上限 999）与初始角度（0..359）。 */
 export function orbitFromCells(cx, cy, tx, ty) {
   const dx = (tx - cx) * 32;

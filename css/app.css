@@ -813,6 +813,10 @@ aside {
 .wizard-head strong { font-size: 13px; }
 .wizard-close { padding: 1px 7px; line-height: 1.3; font-size: 15px; }
 .wizard-hint { color: var(--muted); font-size: 11px; line-height: 1.4; margin-bottom: 4px; }
+.wizard-step-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 5px 0 3px; }
+.wizard-step-label { color: var(--muted); font-size: 11px; margin-right: 2px; }
+.wizard-step-btn { padding: 4px 7px; min-width: 34px; min-height: 28px; font-size: 11px; }
+.wizard-step-btn.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .wizard-check { display: flex; align-items: center; gap: 6px; margin: 5px 0; cursor: pointer; }
 .wizard-check input { accent-color: var(--accent); }
 .wizard-row { margin: 6px 0; }
