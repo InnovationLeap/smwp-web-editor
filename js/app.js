@@ -108,6 +108,7 @@ const state = {
   clipboard: null,
   autopairEnabled: true,
   autopairChoice: 0,
+  autopairDrag: null,
   keyBindings: {},
   keyCapture: null,
   keyStatus: null,
@@ -6367,24 +6368,84 @@ function toggleAutopair() {
   setAutopairEnabled(!state.autopairEnabled);
 }
 
-function applyAutopairAt(cx, cy) {
+/**
+ * 自动配对落子（GM82 ed_autopair_place：按住左键/单指拖动可连续摆放）。
+ * 一次按下→拖动→抬起合并为一条撤销命令；无效落点只在首次点击时提示，拖拽经过时静默跳过。
+ */
+function applyAutopairAt(cx, cy, opts = {}) {
+  const fromDrag = !!opts.fromDrag;
   const lv = state.level;
-  const groupId = state.autopairChoice;
+  const groupId = fromDrag && state.autopairDrag ? state.autopairDrag.groupId : state.autopairChoice;
   const group = AUTOPAIR_GROUPS[String(groupId)];
   if (!lv || !group) return false;
   const plan = autopairPlan(lv, groupId, cx, cy);
-  if (!plan.ok) { toast(t('autopair.invalid.' + plan.reason), true); return true; }
-  const cells = plan.cells.map((c) => ({ ...c, old: lv.cell(c.x, c.y) }));
-  const setAll = (useNew) => {
-    for (const c of cells) lv.setCell(c.x, c.y, useNew ? c.id : c.old);
+  if (!plan.ok) {
+    if (!fromDrag) toast(t('autopair.invalid.' + plan.reason), true);
+    return false;
+  }
+  let drag = state.autopairDrag;
+  if (!drag) {
+    drag = state.autopairDrag = { groupId, changes: new Map(), count: 0, lastCx: cx, lastCy: cy, lastN: 0 };
+  }
+  for (const c of plan.cells) {
+    const key = c.x + ',' + c.y;
+    const ch = drag.changes.get(key);
+    if (!ch) drag.changes.set(key, { x: c.x, y: c.y, old: lv.cell(c.x, c.y), new: c.id });
+    else ch.new = c.id;
+  }
+  for (const c of plan.cells) lv.setCell(c.x, c.y, c.id);
+  drag.count++;
+  drag.lastN = plan.cells.length;
+  drag.lastCx = cx;
+  drag.lastCy = cy;
+  state.lastPointerDown = null;
+  if (fromDrag) {
+    // 连续拖动期间只标脏 + 重绘，检查/信息面板在抬手时统一刷新，避免经过几十格时卡顿
+    lv.dirty = true;
+    requestRender();
+  } else {
+    afterMutation();
+  }
+  requestRender();
+  return true;
+}
+
+/** 沿拖动路径逐格落子，避免快速滑动/缩小视图时跳过中间格 */
+function autopairDragTo(drag, cx, cy) {
+  const x0 = drag.lastCx;
+  const y0 = drag.lastCy;
+  if (x0 === cx && y0 === cy) return;
+  const dx = cx - x0;
+  const dy = cy - y0;
+  const steps = Math.min(512, Math.max(Math.abs(dx), Math.abs(dy)));
+  if (steps <= 0) return;
+  for (let i = 1; i <= steps; i++) {
+    const x = x0 + Math.round((dx * i) / steps);
+    const y = y0 + Math.round((dy * i) / steps);
+    applyAutopairAt(x, y, { fromDrag: true });
+  }
+  drag.lastCx = cx;
+  drag.lastCy = cy;
+}
+
+/** 结束一次自动配对拖动：合并为一条撤销命令并提示总数 */
+function finishAutopairDrag() {
+  const drag = state.autopairDrag;
+  if (!drag) return;
+  state.autopairDrag = null;
+  if (!drag.changes.size) return;
+  const lv = state.level;
+  if (!lv) return;
+  const changes = [...drag.changes.values()];
+  const apply = (which) => {
+    for (const ch of changes) lv.setCell(ch.x, ch.y, which === 'new' ? ch.new : ch.old);
     afterMutation();
     requestRender();
   };
-  setAll(true);
-  pushCommand(t('cmd.autopair', { id: groupId }), () => setAll(false), () => setAll(true));
-  state.lastPointerDown = null;
-  toast(t('autopair.placed', { id: groupId, n: plan.cells.length }));
-  return true;
+  pushCommand(t('cmd.autopair', { id: drag.groupId }), () => apply('old'), () => apply('new'));
+  afterMutation();
+  if (drag.count > 1) toast(t('autopair.placedDrag', { count: drag.count }));
+  else toast(t('autopair.placed', { id: drag.groupId, n: drag.lastN || changes.length }));
 }
 
 function drawAutopairHover(lv, cx, cy) {
@@ -7865,6 +7926,7 @@ canvas.addEventListener('pointerdown', (e) => {
     if (state.touchPointers.size >= 2) {
       cancelPendingClick();
       cancelRegionDrag();
+      finishAutopairDrag();
       state.lastPointerDown = null;
       state.touchGestureSuppressed = true;
       state.pointerDown = false;
@@ -7904,7 +7966,10 @@ canvas.addEventListener('pointerdown', (e) => {
     if (state.toolReadyAt && readyNow < state.toolReadyAt) return;
     if (state.tool.kind === 'block') {
       const apCheck = currentAutopairCheck();
-      if (apCheck && state.autopairChoice > 0 && applyAutopairAt(cx, cy)) return;
+      if (apCheck && state.autopairChoice > 0) {
+        applyAutopairAt(cx, cy);
+        return;
+      }
     }
     if (state.tool.kind === 'pipe') {
       if (state.accurate) endAccurateMove();
@@ -8028,6 +8093,11 @@ canvas.addEventListener('pointermove', (e) => {
     const over = !state.panMode && state.eHeld && itemsInCell(cx, cy).some(isEDragItem);
     canvas.classList.toggle('grab', !!over);
   }
+  if (state.autopairDrag) {
+    // 自动配对连续摆放：鼠标左键或单指按住拖动，路径经过的每格都尝试落一组
+    if (e.pointerType === 'touch' || (e.buttons & 1)) autopairDragTo(state.autopairDrag, cx, cy);
+    return;
+  }
   if (state.regionDrag) {
     const lv = state.level;
     const maxCx = Math.max(0, lv.cellsX - 1);
@@ -8093,6 +8163,7 @@ function endPointer(e) {
   }
   state.eraserCell = null;
   state.suppressClick = false;
+  finishAutopairDrag();
   endStroke();
   if (middleClick) performMiddleClickAction();
 }
@@ -8573,6 +8644,7 @@ window.addEventListener('blur', () => {
   state.middleClick = null;
   state.eHeld = false;
   cancelItemDrag();
+  finishAutopairDrag();
   canvas.classList.remove('grab');
   state.panning = null;
   canvas.classList.remove('panning');
