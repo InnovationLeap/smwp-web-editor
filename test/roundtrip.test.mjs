@@ -253,11 +253,21 @@ test('全景图特殊素材清单包含 GM82 精灵库', () => {
     's_flyfishbegin', 's_flyfishend', 's_spike', 's_mfc', 's_troopashell', 's_trooparedshell',
     's_troopablueshell', 's_troopashellgold', 's_buzzyshell', 's_spinyshell',
     's_enemiesblock2', 's_enemiesblock3', 's_entrancedir', 's_platforms', 's_platformlabels',
+    's_water', 's_biglava',
   ];
   for (const bank of required) assert.ok(banks[bank] && banks[bank].frames > 0, `缺少 ${bank}`);
   // 水管方向箭头：GM82 sprite origin 为 (-32,15)，绘制在 64x64 标记中心 (x+32,y+32) 并旋转
   assert.equal(banks.s_entrancedir.origin[0], -32);
   assert.equal(banks.s_entrancedir.origin[1], 15);
+  // 水位预览：GM82 的 s_water（由 s_woda 改名而来）与熔岩 s_biglava，origin 均为 (0,0)
+  assert.equal(banks.s_water.frames, 5);
+  assert.equal(banks.s_water.available, 5);
+  assert.equal(banks.s_water.origin[0], 0);
+  assert.equal(banks.s_water.origin[1], 0);
+  assert.equal(banks.s_biglava.frames, 7);
+  assert.equal(banks.s_biglava.available, 7);
+  assert.equal(banks.s_biglava.origin[0], 0);
+  assert.equal(banks.s_biglava.origin[1], 0);
 });
 
 test('FIX-01 新建关卡 lightobject 为 71 位', () => {
@@ -733,6 +743,12 @@ test('敌人变体图标按龟壳/地刺/喷火枪类型映射到 GM82 精灵', 
     assert.deepEqual(iconFor(0, 38), { bank: 's_enemiesbank', frame: 37, ax: 16, ay: 32 });
     // 类型越界时夹取到有效范围
     assert.deepEqual(iconFor(0, 43, { shell: 99 }), { bank: 's_spinyshell', frame: 1, ax: 16, ay: 16 });
+    // 半实心/特殊实心（标记 31）：s_ledge 三帧随 solidType 切换（画布与调色板同源）
+    assert.deepEqual(iconFor(2, 31), { bank: 's_ledge', frame: 0, ax: 0, ay: 0, alpha: 0.45 });
+    assert.equal(iconFor(2, 31, { solidType: 1 }).frame, 1);
+    assert.equal(iconFor(2, 31, { solidType: 2, palette: true }).frame, 2);
+    assert.equal(iconFor(2, 31, { solidType: 99 }).frame, 2);
+    assert.equal(iconFor(2, 31, { solidType: -1 }).frame, 0);
   } finally {
     if (prev === undefined) delete globalThis.SMWP_MANIFEST;
     else globalThis.SMWP_MANIFEST = prev;

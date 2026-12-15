@@ -202,6 +202,12 @@ export function iconFor(cat, code, opts = {}) {
     if (code >= 1 && code <= 16 && has('s_markersbank')) {
       return { bank: 's_markersbank', frame: code, ax: 0, ay: 0 };
     }
+    // 半实心/特殊实心（31）：s_ledge 有 3 帧（0 半格实心 / 1 单向实心 / 2 浮桥实心），
+    // GM82 o_edmarkerblock.gml 用 ledge_type 选帧；调色板与画布都必须跟随类型切换。
+    if (code === 31 && has('s_ledge')) {
+      const type = Math.max(0, Math.min(2, Math.trunc(Number(opts.solidType)) || 0));
+      return { bank: 's_ledge', frame: type, ax: 0, ay: 0, alpha: 0.45 };
+    }
     const table = {
       17: ['s_markersbank2', 0, 0, 32, 1],
       18: ['s_markersbank3', 0, 0, 0, 0.45],
@@ -214,7 +220,6 @@ export function iconFor(cat, code, opts = {}) {
       25: ['s_platforms', 0, 0, 0, 1],
       26: ['s_pointblock5', 0, 0, 0, 1],
       30: ['s_ice', 0, 0, 0, 0.8],
-      31: ['s_ledge', 0, 0, 0, 0.45],
       32: ['s_waterchanger', 0, 0, 0, 1],
       33: ['s_bgmchange', 0, 0, 0, 1],
       34: ['s_camerabegin', 0, 0, 0, 1],

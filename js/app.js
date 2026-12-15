@@ -63,6 +63,7 @@ const paramLabel = (f) => {
   return text === key ? f.label : text;
 };
 
+let infoPreviewTimer = 0;
 const state = {
   level: null,
   fileName: '',
@@ -83,6 +84,7 @@ const state = {
   view: { x: 0, y: 0, scale: 1 },
   hover: { cx: -1, cy: -1 },
   hoverActive: false,
+  infoPreview: null,
   showGrid: true,
   showIcons: true,
   showSolid: true,
@@ -1802,11 +1804,8 @@ function drawPlaceWizardPreview(lv) {
     ctx.lineTo(ex + 16, ey - jumph);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = 'rgba(255,255,255,.45)';
-    ctx.beginPath();
-    ctx.ellipse(ex + 16, ey - jumph, 10, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
     ctx.restore();
+    // GM82 o_edenemyblock：目标高度处画半透明的本体精灵（s_enemiesbank 帧 34），不画椭圆
     drawPanoSprite('s_enemiesbank', 34, ex + 16, ey - jumph + 32, { alpha: 0.5 });
     drawWizardLabel(String(jumph), ex + 20, ey - jumph - 8);
   }
@@ -2249,6 +2248,7 @@ function updateUndoButtons() {
 }
 
 function afterMutation() {
+  hideInfoPreview();
   state.level && (state.level.dirty = true);
   requestRender();
   refreshCheck();
@@ -2273,6 +2273,7 @@ function ensureModalRoot() {
 
 /** 打开通用模态框；actions: [{label, kind, onClick}]（onClick 返回 false 时不自动关闭） */
 function openModal({ title, body = '', actions = [], dismissible = true, onDismiss = null, wide = false } = {}) {
+  hideInfoPreview();
   const root = ensureModalRoot();
   const card = root.querySelector('.modal-card');
   card.className = 'modal-card' + (wide ? ' wide' : '');
@@ -6020,6 +6021,7 @@ function buildItemPane() {
       if (f.type === 'text') row.classList.add('wide');
       row.innerHTML = `<label>${paramLabel(f)}</label>`;
       const commitValue = (val) => {
+        if (f.type === 'text') val = String(val ?? '').replace(/\r\n?|\n/g, ' ');
         if (f.type === 'coord' && !isValidCoordValue(Number(val))) {
           toast(t('toast.coordRange', { min: COORD_MIN, max: COORD_MAX }), true);
           buildItemPane();
@@ -6401,13 +6403,25 @@ function render() {
 
 function drawWater(lv, vx, vy, viewW, viewH) {
   const water = Number(lv.header.waterLevel) || 0;
-  const top = Math.max(0, Math.min(lv.height, water));
-  if (top >= lv.height) return;
+  if (water >= lv.height) return;
   const lava = lv.getSetting('lava', 0) ? 1 : 0;
+  const img = getImage(lava ? 's_biglava' : 's_water', 0);
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, 0, lv.width, lv.height);
   ctx.clip();
+  if (img && img.ok && img.naturalWidth) {
+    // 对齐 GM82 o_edmain.gml：按视图左缘每 640px 平铺 s_water / s_biglava 第 0 帧，y = water_level，alpha 0.4
+    ctx.globalAlpha = 0.4;
+    const tw = img.naturalWidth || 640;
+    const th = img.naturalHeight || (lava ? 36 : 18);
+    const tiles = Math.ceil(viewW / 640);
+    for (let i = 0; i < tiles; i++) ctx.drawImage(img, vx + i * 640, water, tw, th);
+    ctx.restore();
+    return;
+  }
+  // 素材尚未加载/加载失败时的临时回退（旧版渐变 + 波纹）
+  const top = Math.max(0, Math.min(lv.height, water));
   const grad = ctx.createLinearGradient(0, top, 0, lv.height);
   if (lava) {
     grad.addColorStop(0, 'rgba(255,96,32,0.42)');
@@ -7254,11 +7268,9 @@ function drawParamOverlays(lv, vx, vy, viewW, viewH, margin) {
       ctx.lineTo(ex + 16, ey - jh);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = 'rgba(255,255,255,.45)';
-      ctx.beginPath();
-      ctx.ellipse(ex + 16, ey - jh, 10, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
       ctx.restore();
+      // GM82 o_edenemyblock：设置高度后在目标高度画半透明蓝跳龟（本体精灵）
+      drawPanoSprite('s_enemiesbank', 34, ex + 16, ey - jh + 32, { alpha: 0.5 });
       drawLabel(String(jh), ex + 20, ey - jh - 8, PROP_TEXT_FILL, 11);
       continue;
     }
@@ -7421,6 +7433,9 @@ function drawObjectIcon(item, ex, ey, alphaOverride) {
     } else if (code === 43) {
       iconOpts.shell = readExtra(0, 43, item.extra || '').shell;
     }
+  }
+  if (item.cat === 2 && code === 31) {
+    iconOpts.solidType = readExtra(2, 31, item.extra || '').solidType;
   }
   const icon = iconFor(item.cat, code, iconOpts);
   if (!icon) return false;
@@ -8767,6 +8782,103 @@ function itemsInCell(cx, cy) {
   return out;
 }
 
+/* ---- 信息砖文本预览：桌面鼠标悬停 / 选中信息砖工具时单击 ---- */
+function infoBrickItemsInCell(cx, cy) {
+  return itemsInCell(cx, cy).filter((it) => it.cat === 2 && it.code === 26);
+}
+
+function infoPreviewText(item) {
+  return readExtra(2, 26, (item && item.extra) || '').text || '';
+}
+
+function hideInfoPreview() {
+  if (infoPreviewTimer) { clearInterval(infoPreviewTimer); infoPreviewTimer = 0; }
+  state.infoPreview = null;
+  const el = $('#info-preview');
+  if (el) { el.classList.add('hidden'); el.classList.remove('pinned'); }
+}
+
+function positionInfoPreview() {
+  const pv = state.infoPreview;
+  if (!pv) return;
+  const el = $('#info-preview');
+  const lv = state.level;
+  if (!el || !lv || !lv.items.includes(pv.item)) { hideInfoPreview(); return; }
+  const rect = canvas.getBoundingClientRect();
+  const s = state.view.scale;
+  const cellLeft = rect.left + (pv.cx * CELL - state.view.x) * s;
+  const cellTop = rect.top + (pv.cy * CELL - state.view.y) * s;
+  const cellSize = CELL * s;
+  // 锚点格已滚出画布：收起预览
+  if (cellLeft + cellSize < rect.left || cellLeft > rect.right || cellTop + cellSize < rect.top || cellTop > rect.bottom) {
+    hideInfoPreview();
+    return;
+  }
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const pad = 8;
+  const gap = 10;
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  let left = cellLeft + cellSize + gap;
+  if (left + w > vw - pad) left = cellLeft - w - gap;
+  if (left < pad) left = Math.min(Math.max(pad, cellLeft), Math.max(pad, vw - pad - w));
+  let top = cellTop + cellSize / 2 - h / 2;
+  top = Math.max(pad, Math.min(top, vh - pad - h));
+  el.style.left = Math.round(left) + 'px';
+  el.style.top = Math.round(top) + 'px';
+}
+
+function showInfoPreview(item, cx, cy, { pinned = false } = {}) {
+  if (!state.level || !item || !state.level.items.includes(item)) return;
+  const el = $('#info-preview');
+  if (!el) return;
+  // 已固定的预览不会被悬停预览替换；点击另一块信息砖时由调用方直接切换
+  if (state.infoPreview && state.infoPreview.pinned && !pinned) return;
+  const cur = state.infoPreview;
+  if (cur && cur.item === item && cur.cx === cx && cur.cy === cy && cur.pinned === !!pinned) {
+    positionInfoPreview();
+    return;
+  }
+  state.infoPreview = { item, cx, cy, pinned: !!pinned };
+  const text = infoPreviewText(item);
+  const txt = $('#info-preview-text');
+  const empty = text.length === 0;
+  if (txt) {
+    const shown = empty ? t('info.empty') : text;
+    if (txt.textContent !== shown) txt.textContent = shown;
+    txt.classList.toggle('empty', empty);
+  }
+  el.classList.remove('hidden');
+  el.classList.toggle('pinned', !!pinned);
+  positionInfoPreview();
+  if (!infoPreviewTimer) {
+    infoPreviewTimer = setInterval(() => {
+      if (!state.infoPreview) { clearInterval(infoPreviewTimer); infoPreviewTimer = 0; return; }
+      positionInfoPreview();
+    }, 120);
+  }
+}
+
+/** 桌面端鼠标悬停信息砖时显示文本预览；不抢已固定的预览。 */
+function updateHoverInfoPreview(e, cx, cy) {
+  if (e.pointerType !== 'mouse' || e.buttons || state.modalOpen || state.panMode
+    || state.selection.active || state.regionDrag || state.itemDrag || state.panning) {
+    if (state.infoPreview && !state.infoPreview.pinned) hideInfoPreview();
+    return;
+  }
+  if (state.infoPreview && state.infoPreview.pinned) return;
+  const infos = infoBrickItemsInCell(cx, cy);
+  if (!infos.length) {
+    if (state.infoPreview) hideInfoPreview();
+    return;
+  }
+  const item = infos[infos.length - 1];
+  const cur = state.infoPreview;
+  if (cur && cur.item === item && cur.cx === cx && cur.cy === cy) return;
+  showInfoPreview(item, cx, cy, { pinned: false });
+}
+
 /* ---- 信息砖（标记 26）：放置时输入文字，默认沿用上一次输入 ---- */
 function getLastInfoBrickText() {
   try { return localStorage.getItem(INFO_BRICK_TEXT_KEY) ?? ''; } catch { return ''; }
@@ -9283,6 +9395,12 @@ function commitPendingClick(pending) {
     beginStroke();
     paintCell(pending.cx, pending.cy, pending.id);
     if (!state.pointerDown) endStroke();
+  } else if (pending.kind === 'infoPreview') {
+    const item = pending.item;
+    if (item && state.level && state.level.items.includes(item)) {
+      const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
+      showInfoPreview(item, Math.floor(ex / CELL), Math.floor(ey / CELL), { pinned: true });
+    }
   } else if (pending.kind === 'object') {
     placeObject(pending.cat, pending.code, pending.cx, pending.cy, { extra: pending.extra || '', mouseX: pending.mouseX });
   }
@@ -9697,11 +9815,21 @@ function onCanvasPointerDown(e) {
       state.lastPointerDown = { time: now, cx, cy, pointerId: e.pointerId };
       if (cellItems.length) {
         if (state.tool.kind === 'block') scheduleClickEdit({ kind: 'block', id: state.tool.id }, cx, cy);
-        else scheduleClickEdit({
-          kind: 'object', cat: state.tool.cat, code: state.tool.code,
-          extra: buildToolExtra(state.tool.cat, state.tool.code),
-          mouseX: world.x,
-        }, cx, cy);
+        else {
+          const infoBrick = state.tool.cat === 2 && state.tool.code === 26
+            ? cellItems.filter((it) => it.cat === 2 && it.code === 26).slice(-1)[0]
+            : null;
+          if (infoBrick) {
+            // 选中信息砖工具时，单击已有信息砖：延迟确认不是双击后预览文本（不触发落子/冲突）
+            scheduleClickEdit({ kind: 'infoPreview', item: infoBrick }, cx, cy);
+          } else {
+            scheduleClickEdit({
+              kind: 'object', cat: state.tool.cat, code: state.tool.code,
+              extra: buildToolExtra(state.tool.cat, state.tool.code),
+              mouseX: world.x,
+            }, cx, cy);
+          }
+        }
         return;
       }
     }
@@ -9785,6 +9913,7 @@ canvas.addEventListener('pointermove', (e) => {
     updateStatus();
     requestRender();
   }
+  updateHoverInfoPreview(e, cx, cy);
   if (!state.itemDrag) {
     const over = !state.panMode && state.eHeld && itemsInCell(cx, cy).some(isEDragItem);
     canvas.classList.toggle('grab', !!over);
@@ -9939,6 +10068,7 @@ canvas.addEventListener('pointercancel', (e) => {
 });
 
 canvas.addEventListener('pointerleave', () => {
+  if (state.infoPreview && !state.infoPreview.pinned) hideInfoPreview();
   state.hover = { cx: -1, cy: -1 };
   state.hoverActive = false;
   state.storageLimitHoverKey = '';
@@ -9948,6 +10078,7 @@ canvas.addEventListener('pointerleave', () => {
 
 canvas.addEventListener('wheel', (e) => {
   if (!state.level) return;
+  hideInfoPreview();
   if (state.placeWizard && adjustPlaceWizardWheel(e.deltaY < 0 ? 1 : -1)) { e.preventDefault(); return; }
   if (e.altKey) {
     const handled = adjustToolVariant(e.deltaY > 0 ? 1 : -1);
@@ -10026,6 +10157,13 @@ document.documentElement.addEventListener('mouseleave', () => {
   for (const side of ['left', 'right']) if (!isSidebarPinned(side)) scheduleSidebarHide(side);
 });
 $('#backdrop').onclick = closeDrawers;
+$('#info-preview-close').onclick = () => hideInfoPreview();
+document.addEventListener('pointerdown', (e) => {
+  if (!state.infoPreview) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('#info-preview')) return;
+  hideInfoPreview();
+}, true);
 $('#m-undo').onclick = undo;
 $('#m-redo').onclick = redo;
 $('#m-fit').onclick = fitView;
@@ -10345,7 +10483,24 @@ document.querySelectorAll('#right-tabs button').forEach((b) => {
   };
 });
 
+// 编辑器内所有拖动交互都走 pointer 事件；禁止浏览器原生拖拽（拖画布/图标/文字）
+// 抢走左键拖动，否则浏览器会把画布拖动变成 HTML5 拖放并在 stage 上误显示读取关卡提示。
+// 输入框/文本域里的文字拖动保留，便于编辑文本。
+document.addEventListener('dragstart', (e) => {
+  const target = e.target;
+  const tag = target && target.tagName ? String(target.tagName).toLowerCase() : '';
+  if (tag === 'input' || tag === 'textarea' || (target && target.isContentEditable)) return;
+  e.preventDefault();
+});
+/** 只有从系统拖入文件才显示读取关卡提示；页面内部拖拽/文本拖拽一律忽略。 */
+function dragCarriesFiles(e) {
+  const dt = e.dataTransfer;
+  if (!dt) return false;
+  if (dt.files && dt.files.length) return true;
+  try { return Array.from(dt.types || []).includes('Files'); } catch { return false; }
+}
 stage.addEventListener('dragover', (e) => {
+  if (!dragCarriesFiles(e)) return;
   e.preventDefault();
   stage.classList.add('dragover');
 });
@@ -10353,6 +10508,7 @@ stage.addEventListener('dragleave', () => stage.classList.remove('dragover'));
 stage.addEventListener('drop', (e) => {
   e.preventDefault();
   stage.classList.remove('dragover');
+  if (!dragCarriesFiles(e)) return;
   const file = e.dataTransfer.files && e.dataTransfer.files[0];
   if (file) confirmDiscard(t('action.open')).then((ok) => { if (ok) loadFromFile(file); });
 });
@@ -10369,6 +10525,11 @@ window.addEventListener('keydown', (e) => {
   const inField = tag === 'input' || tag === 'textarea' || tag === 'select';
   const ctrl = e.ctrlKey || e.metaKey;
   const key = (e.key || '').toLowerCase();
+  if (key === 'escape' && state.infoPreview) {
+    e.preventDefault();
+    hideInfoPreview();
+    return;
+  }
 
   if (matchesKey(e, 'undo')) {
     // 文本框里保留原生撤销；数字框/下拉/按钮等仍交给编辑器撤销
@@ -10580,6 +10741,7 @@ window.addEventListener('keyup', (e) => {
   if (e.code === 'Space') { state.spaceDown = false; canvas.classList.remove('pan'); }
 });
 window.addEventListener('blur', () => {
+  hideInfoPreview();
   if (state.accurate) endAccurateMove();
   cancelRegionDrag();
   if (state.scrollKeys) state.scrollKeys.clear();
@@ -10629,6 +10791,8 @@ window.addEventListener('resize', () => {
 initLang();
 initTheme();
 initRenderPrefs();
+getImage('s_water', 0);
+getImage('s_biglava', 0);
 loadShowCodePref();
 applyStatic(document);
 loadTouchPlaceModePref();

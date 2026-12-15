@@ -37,7 +37,7 @@ BANKS = [
     "s_markersbank", "s_markersbank2", "s_markersbank3", "s_markersbank4",
     "s_checkpoint", "s_sealroof", "s_scrollcenter", "s_onlyyou",
     "s_platforms", "s_platformlabels", "s_pointblock5", "s_pointblock6",
-    "s_yinyang", "s_ice", "s_ledge", "s_waterchanger", "s_waterbegin",
+    "s_yinyang", "s_ice", "s_ledge", "s_water", "s_biglava", "s_waterchanger", "s_waterbegin",
     "s_waterend", "s_camerabegin", "s_cameraend", "s_bgmchange", "s_weathericon", "s_tankwheel",
     "s_flamegun", "s_flameguncycleb", "s_entrancedir",
     # 全景图渲染用到的 GM82 游戏素材
