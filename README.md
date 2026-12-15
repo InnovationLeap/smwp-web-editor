@@ -40,7 +40,7 @@ index.html
 sw.js             图片资源 Service Worker 缓存
 css/app.css
 js/
-  app.js          组合根：画布绘制 / 核心交互 / 导出 / 初始化，并注入子模块依赖
+  app.js          组合根：核心状态/工具、撤销/模态、事件绑定与初始化，并注入子模块依赖；画布绘制、全景图与指针/触摸手势仍在此
   selection.js    EDIT-13/14/15 选区模式：框选、移动、复制/粘贴、批量删除与叠加层
   item-pane.js    物件属性面板、物件选择/删除、通道参数与同格删改辅助
   settings-panels.js 关卡/编辑器设置面板、快捷键重绑、保存历史、尺寸调整向导
@@ -50,6 +50,19 @@ js/
   dialogs.js      跳跃高度 / 滚屏 / 场景控制弹窗与场景预览
   region-tools.js 区域拖框向导与流体放置设置
   water-controls.js 水位调整弹窗与水位快捷操作
+  place-wizard.js 分步放置向导（探照灯 / 跳乌龟 / 金飞龟）与探照灯/火焰预览
+  item-drag.js    E 键拖动带参数物件（20/23/26/32/33 等）
+  fill-interaction.js 矩形填充与油漆桶交互
+  info-preview.js 信息砖/场景参数预览、信息砖输入弹窗与同格物件查询
+  eraser-ui.js    橡皮擦菜单、模式切换/擦除/吸管与橡皮擦按钮同步
+  accurate-move.js 精确移动（Z + 方向键 / RFDG）与延迟落笔/待处理点击
+  modes.js        模仿者、变体调整、删除/平移/填充模式、颜色辅助与自动实心
+  view-status.js  视图缩放/视图菜单与底部状态栏
+  sidebar.js      侧栏抽屉、桌面悬停/固定与语言切换后的界面刷新
+  io.js           关卡打开/新建/保存/导出 JSON 与确认丢弃
+  check-pane.js   关卡体检面板
+  navigation.js   方向键滚屏与检查点跳转
+  image-cache.js  已加载图片补进 Service Worker 缓存
   level.js        关卡格式解析、序列化、gzip、体检
   items.js        物件图标、编辑器坐标补正、行内参数
   i18n.js         中英文案
@@ -80,7 +93,7 @@ test/
 img/               SMWP 图标与 favicon
 ```
 
-> `app.js` 作为组合根保留画布绘制、工具/指针/触摸手势、导出与初始化的核心流程；选区、物件面板、设置面板、背景/BGM 选择器、自动配对与画布叠加层、调色板/最近使用、参数弹窗、区域/流体向导与水位控制已拆为独立 ES Module。子模块不反向 import `app.js`，应用级依赖由 `app.js` 在事件绑定/初始化前通过 `configureX(deps)` 注入，纯数据/格式工具直接从对应模块 import；缓存/旧页自愈与新模块无关，新模块会随 `app.js` 一起被浏览器加载。
+> `app.js` 作为组合根保留核心状态/工具、撤销/模态、事件绑定与初始化，以及画布绘制、全景图与指针/触摸手势等高风险核心流程；其余功能（选区、物件面板、设置、背景/BGM 选择、调色板、参数弹窗、区域/水位、分步放置向导、E 键拖动、填充、信息砖预览、橡皮擦、精确移动、模式、视图/状态栏、侧栏、I/O、体检、导航、图片缓存）已拆为独立 ES Module。子模块不反向 import `app.js`，应用级依赖由 `app.js` 在事件绑定/初始化前通过 `configureX(deps)` 注入，纯数据/格式工具直接从对应模块 import；缓存/旧页自愈与新模块无关，新模块会随 `app.js` 一起被浏览器加载。
 
 ## 功能
 
