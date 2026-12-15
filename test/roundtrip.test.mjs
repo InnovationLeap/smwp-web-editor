@@ -693,6 +693,11 @@ test('精细摆放：工具范围与触摸放大镜窗口', () => {
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'pipe' } }), false);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, panMode: true }), false);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, selectionActive: true }), false);
+  // 精细模式下选区移动/复制拖动也显示放大镜并松手提交；滑动模式或平移/填充仍不启用
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, selectionActive: true, selectionMove: true }), true);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'pipe' }, selectionActive: true, selectionMove: true }), true);
+  assert.equal(isFineTouchPlacement({ mode: 'slide', tool: block, selectionActive: true, selectionMove: true }), false);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, panMode: true, selectionActive: true, selectionMove: true }), false);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, fillActive: true }), false);
   // 低/常用倍率窗口最多 5x5 格；高倍率时优先保持至少约 1.5 倍放大
   assert.equal(touchLoupeWorldSize({ scale: 0.125 }), 160);

@@ -23,15 +23,19 @@ export function shouldCommitTouchIntent(intent, {
  * 精细摆放是否作用于当前工具。
  * 方块笔刷（含自动配对）、橡皮擦和物件都改为松手确认；
  * 区域物件在精细模式下使用两次松手（起点、尾部）完成；通道/选区/平移仍使用各自的手势。
+ * 选区移动（含复制模式拖动）也走精细模式：显示放大镜并跟手预览，松手才提交；
+ * 选区框选仍使用原手势。
  */
 export function isFineTouchPlacement({
   mode,
   tool,
   panMode = false,
   selectionActive = false,
+  selectionMove = false,
   fillActive = false,
 } = {}) {
-  if (mode !== 'fine' || panMode || selectionActive || fillActive || !tool) return false;
+  if (mode !== 'fine' || panMode || fillActive || !tool) return false;
+  if (selectionActive) return !!selectionMove;
   if (tool.kind === 'block' || tool.kind === 'eraser') return true;
   return tool.kind === 'object';
 }

@@ -10467,12 +10467,13 @@ function commitTouchIntent() {
   return true;
 }
 
-function isFineTouchModeActive() {
+function isFineTouchModeActive(selectionMove = false) {
   return isFineTouchPlacement({
     mode: state.touchPlaceMode,
     tool: state.tool,
     panMode: state.panMode,
     selectionActive: state.selection.active,
+    selectionMove,
     fillActive: !!state.fillMode,
   });
 }
@@ -10685,6 +10686,7 @@ function onCanvasPointerDown(e) {
       finishObjectDrag();
       finishAutopairDrag();
       cancelFillDrag();
+      cancelSelectionDrags();
       clearFineTouch();
       state.touchIntent = null;
       state.lastPointerDown = null;
@@ -10719,7 +10721,8 @@ function onCanvasPointerDown(e) {
   }
   if (e.pointerType === 'touch' && !e.__touchReplay) {
     // 单指触碰先不落子：确认不是双指缩放后再执行
-    const fine = isFineTouchModeActive();
+    const selectionMove = state.selection.active && hitSelectionContent(world);
+    const fine = isFineTouchModeActive(selectionMove);
     state.touchIntent = {
       pointerId: e.pointerId,
       x: e.clientX,
@@ -10728,9 +10731,19 @@ function onCanvasPointerDown(e) {
       cy,
       world: { x: world.x, y: world.y },
       altKey: e.altKey,
+      selectionMove,
       fine,
     };
     if (fine) {
+      if (selectionMove) {
+        // 精细模式下的选区移动/复制拖动：立即显示拖动预览与放大镜，松手才提交；第二指会取消本次拖动。
+        selectionPointerDown(e, cx, cy);
+        state.fineTouch = { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY };
+        state.hover = { cx, cy };
+        state.hoverActive = true;
+        requestRender();
+        return;
+      }
       const tool = state.tool;
       const regionKind = tool && tool.kind === 'object' ? regionKindForTool(tool.cat, tool.code) : null;
       let targetCx = cx;
@@ -10913,6 +10926,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'touch' && state.touchIntent && state.touchIntent.pointerId === e.pointerId) {
     if (state.touchIntent.fine) {
       syncFineTouchPointer(e);
+      if (state.selection.moveDrag || state.selection.copyDrag) selectionPointerMove(e);
       return;
     }
     if (!shouldCommitTouchIntent(state.touchIntent, {
@@ -11060,6 +11074,11 @@ canvas.addEventListener('pointerup', (e) => {
           state.touchIntent = null;
           cancelRegionDrag();
         }
+      } else if (state.selection.moveDrag || state.selection.copyDrag) {
+        // 精细选区拖动：用松手位置刷新预览，随后由 endPointer -> selectionPointerUp 提交
+        state.touchIntent = null;
+        if (state.touchPointers.size === 1 && !state.touchGestureSuppressed) selectionPointerMove(e);
+        else cancelSelectionDrags();
       } else if (state.touchPointers.size === 1 && !state.touchGestureSuppressed) {
         commitTouchIntent();
       } else {
