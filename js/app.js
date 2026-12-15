@@ -450,6 +450,24 @@ function variantLabel(spec) {
   return text === spec.labelKey ? (spec.key || '') : text;
 }
 
+function currentVariantValues(cat, code) {
+  const out = {};
+  for (const spec of variantSpecsFor(cat, code)) out[spec.key] = getVariantValue(cat, code, spec);
+  return out;
+}
+
+function variantBarLabel(spec) {
+  const key = 'xfb.' + spec.key;
+  const text = t(key);
+  return text === key ? variantLabel(spec) : text;
+}
+
+function variantOptionLabel(spec, value) {
+  const key = 'xf.' + spec.key + value;
+  const text = t(key);
+  return text === key ? String(value) : text;
+}
+
 function applyVariantToSelected(spec, value) {
   const item = state.selected;
   if (!item) return;
@@ -1739,9 +1757,9 @@ function adjustToolVariant(delta) {
   const next = ((cur - spec.def + delta) % span + span) % span + spec.def;
   if (next === cur) return true;
   setVariantValue(cat, code, spec, next);
-  if (cat === 2 && code === 25) renderPalette();
+  renderPaletteKeepScroll();
   if (state.selected && state.selected.cat === cat && state.selected.code === code) applyVariantToSelected(spec, next);
-  toast(t('toast.variant', { label: variantLabel(spec), value: String(next) }));
+  toast(t('toast.variant', { label: variantBarLabel(spec), value: variantOptionLabel(spec, next) }));
   requestRender();
   return true;
 }
@@ -2942,6 +2960,7 @@ function drawPanoramaLevel(lv) {
 /** 收集全景图会用到的所有精灵帧（按需，避免预载整个素材库） */
 function collectPanoramaImages(lv, add) {
   add('s_blocks_sheet', 0);
+  add('s_block85', 0);
   for (const item of lv.items) {
     const { cat, code } = item;
     const ex = item.extra || '';
@@ -3146,6 +3165,57 @@ function applyBridgePaletteIcon(cell, style, type, cellSize) {
   cell.style.imageRendering = 'pixelated';
 }
 
+/** 游鱼 40 / 飞鱼 41 区域：复刻 GM82 ed_enemy_draw 的水面渐变 + 三条鱼残影。 */
+function applyFishAreaPaletteIcon(cell, code, cellSize) {
+  const wrap = document.createElement('div');
+  wrap.className = 'palette-fisharea';
+  wrap.style.left = '1px';
+  wrap.style.top = '1px';
+  wrap.style.transform = `scale(${(cellSize - 2) / 64})`;
+  const addBox = (left, top, width, height, background) => {
+    const el = document.createElement('div');
+    el.className = 'palette-fisharea-box';
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    el.style.width = width + 'px';
+    el.style.height = height + 'px';
+    el.style.background = background;
+    wrap.appendChild(el);
+  };
+  const addImg = (name, left, top, width, height, opacity) => {
+    const img = document.createElement('img');
+    img.src = SPRITE_BASE + name;
+    img.alt = '';
+    img.draggable = false;
+    img.style.left = left + 'px';
+    img.style.top = top + 'px';
+    img.style.width = width + 'px';
+    img.style.height = height + 'px';
+    img.style.opacity = String(opacity);
+    wrap.appendChild(img);
+  };
+  const addFish = (x, y, scale, opacity) => {
+    // s_fish1 帧尺寸 33x34，原点 (16,17)：GM82 draw_sprite_ext 的落点是原点位置
+    addImg('s_fish1/0.png', x - 16 * scale, y - 17 * scale, 33 * scale, 34 * scale, opacity);
+  };
+  if (code === 40) {
+    addBox(10, 16, 44, 40, 'linear-gradient(to bottom, rgb(120,145,180), rgb(85,105,140))');
+    addBox(14, 15, 39, 4, 'rgb(120,145,180)');
+    addImg('s_waterlittle/0.png', 10, -16, 32 * 1.4, 32, 1);
+    addFish(28, 31, 0.9, 0.25);
+    addFish(34, 34, 0.9, 0.5);
+    addFish(40, 37, 0.9, 0.8);
+  } else {
+    addBox(12, 42, 41, 16, 'linear-gradient(to bottom, rgb(105,160,220), rgb(55,105,175))');
+    addBox(12, 41, 43, 4, 'rgb(105,160,220)');
+    addImg('s_waterlittle/0.png', 12, 10, 32 * 1.28, 32, 1);
+    addFish(24, 25, 0.9, 0.25);
+    addFish(29, 21, 0.9, 0.5);
+    addFish(32, 19, 0.95, 1);
+  }
+  cell.appendChild(wrap);
+}
+
 /** 通道（PASSAGE）调色板格：用方块 5/6/7/8 拼 2×2 水管，对应 GM82 标记页首格 */
 function applyPipePaletteIcon(cell, cellSize) {
   const infos = [5, 6, 7, 8].map((id) => MANIFEST.blockCells[String(id)]);
@@ -3186,7 +3256,7 @@ function selectPipeTool() {
   markToolSelected();
   state.selected = null;
   buildItemPane();
-  renderPalette();
+  renderPaletteKeepScroll();
   updateStatus(t('pipe.stepStart'));
   toast(t('pipe.stepStart'));
   closeDrawersOnMobile();
@@ -3201,13 +3271,82 @@ function selectBridgeTool(type) {
   markToolSelected();
   state.selected = null;
   buildItemPane();
-  renderPalette();
+  renderPaletteKeepScroll();
   updateStatus(t('toast.pickObj', { label: `${itemDisplayName(2, 25)} · ${t('xf.bridgeType' + bridgeType)}` }));
-  closeDrawersOnMobile();
+  if (!keepPaletteOpenForVariants(2, 25)) closeDrawersOnMobile();
+}
+
+/** 移动端选中带类型选择的工具时，先保留图库抽屉让用户设置类型。 */
+function keepPaletteOpenForVariants(cat, code) {
+  if (cat === 2 && code === 32) return false;
+  return variantSpecsFor(cat, code).length > 0;
+}
+
+/** 图库上方的当前工具类型选择器（龟壳类型、地刺方向、颜色等）。 */
+function renderVariantBar() {
+  const bar = $('#variant-bar');
+  if (!bar) return;
+  bar.innerHTML = '';
+  const tool = state.tool;
+  const specs = tool && tool.kind === 'object' ? variantSpecsFor(tool.cat, tool.code) : [];
+  if (!specs.length) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  for (const spec of specs) {
+    const row = document.createElement('div');
+    row.className = 'variant-row';
+    const label = document.createElement('label');
+    label.textContent = variantBarLabel(spec);
+    row.appendChild(label);
+    const select = document.createElement('select');
+    select.dataset.variantKey = spec.key;
+    select.setAttribute('aria-label', variantBarLabel(spec));
+    for (let value = spec.min; value <= spec.max; value++) {
+      const opt = document.createElement('option');
+      opt.value = String(value);
+      opt.textContent = variantOptionLabel(spec, value);
+      select.appendChild(opt);
+    }
+    select.value = String(getVariantValue(tool.cat, tool.code, spec));
+    select.onchange = () => {
+      const value = Number(select.value);
+      const keepFocus = document.activeElement === select;
+      setVariantValue(tool.cat, tool.code, spec, value);
+      if (state.selected && state.selected.cat === tool.cat && state.selected.code === tool.code) {
+        applyVariantToSelected(spec, value);
+      }
+      toast(t('toast.variant', { label: variantBarLabel(spec), value: variantOptionLabel(spec, value) }));
+      renderPaletteKeepScroll();
+      if (keepFocus) {
+        const again = document.querySelector(`#variant-bar select[data-variant-key="${spec.key}"]`);
+        if (again) again.focus();
+      }
+      requestRender();
+    };
+    row.appendChild(select);
+    bar.appendChild(row);
+  }
+  const done = document.createElement('button');
+  done.type = 'button';
+  done.className = 'variant-done';
+  done.textContent = t('variant.done');
+  done.onclick = () => closeDrawersOnMobile();
+  bar.appendChild(done);
+}
+
+/** 修改当前工具变体后刷新图库，但保持左侧列表滚动位置与输入焦点。 */
+function renderPaletteKeepScroll() {
+  const pal = $('#palette');
+  const top = pal ? pal.scrollTop : 0;
+  renderPalette();
+  if (pal) pal.scrollTop = top;
 }
 
 function renderPalette() {
   updateEraserButtons();
+  renderVariantBar();
   const palette = $('#palette');
   palette.innerHTML = '';
   const activeTab = document.querySelector('#palette-tabs button.active');
@@ -3222,7 +3361,6 @@ function renderPalette() {
     const avail = (palette.clientWidth || 290) - 16 - gap * 11;
     const cellSize = Math.max(16, Math.floor(avail / 12));
     palette.style.setProperty('--block-cell', `${cellSize}px`);
-    $('#palette-info').textContent = tMobile('palette.blockHint');
     const slots = paletteBlockSlots(MANIFEST.blockPages);
     for (const slot of slots) {
       if (slot && slot.kind === 'separator') {
@@ -3245,9 +3383,15 @@ function renderPalette() {
       const info = MANIFEST.blockCells[String(id)];
       if (info) {
         const scale = cellSize / CELL;
-        cell.style.backgroundImage = `url("${SHEET_URL}")`;
-        cell.style.backgroundSize = `${384 * scale}px ${1312 * scale}px`;
-        cell.style.backgroundPosition = `${-info.x * scale}px ${-info.y * scale}px`;
+        if (id === 85) {
+          cell.style.backgroundImage = `url("${SPRITE_BASE}s_block85/0.png"), url("${SHEET_URL}")`;
+          cell.style.backgroundSize = `${CELL * scale}px ${CELL * scale}px, ${384 * scale}px ${1312 * scale}px`;
+          cell.style.backgroundPosition = `0 0, ${-info.x * scale}px ${-info.y * scale}px`;
+        } else {
+          cell.style.backgroundImage = `url("${SHEET_URL}")`;
+          cell.style.backgroundSize = `${384 * scale}px ${1312 * scale}px`;
+          cell.style.backgroundPosition = `${-info.x * scale}px ${-info.y * scale}px`;
+        }
         cell.style.imageRendering = 'pixelated';
       } else {
         cell.innerHTML = `<span class="empty">${state.showCode ? id : ''}</span>`;
@@ -3264,7 +3408,7 @@ function renderPalette() {
         state.pipeWizard = null;
         state.accurate = null;
         markToolSelected();
-        renderPalette();
+        renderPaletteKeepScroll();
         updateStatus(t('toast.pickBlock', { label: blockDisplayName(id) }));
         closeDrawersOnMobile();
       };
@@ -3283,11 +3427,6 @@ function renderPalette() {
 
   const cat = Number(catKey);
   // Web 版物品分类不再分页：全部分类内物品显示在同一页，原分页之间用分隔线隔开。
-  let paletteHint;
-  if (cat === 2) paletteHint = tMobile(state.tool.kind === 'pipe' ? 'palette.pipeHint' : 'palette.markHint');
-  else paletteHint = tMobile('palette.objHint', { cat: catLabel(cat) });
-  $('#palette-info').textContent = paletteHint;
-
   const lightStr = getLightString();
   const bridgeStyle = currentBridgeStyle();
   const slots = paletteSlots(cat);
@@ -3340,8 +3479,10 @@ function renderPalette() {
         cell.style.backgroundPosition = `${(inner - 32 * scale) / 2 - info.x * scale}px ${(inner - 32 * scale) / 2 - info.y * scale}px`;
         cell.style.imageRendering = 'pixelated';
       }
+    } else if (cat === 0 && (code === 40 || code === 41)) {
+      applyFishAreaPaletteIcon(cell, code, cellSize);
     } else {
-      const icon = iconFor(cat, code, { assist: state.colorAssist });
+      const icon = iconFor(cat, code, { assist: state.colorAssist, ...currentVariantValues(cat, code) });
       if (icon) {
         const sizes = MANIFEST.bankSizes || {};
         const boxes = MANIFEST.bankFrames || {};
@@ -3404,9 +3545,9 @@ function renderPalette() {
       state.selected = null;
       if (cat === 2 && (code === 18 || code === 22 || code === 31) && !state.showSolid) setShowSolid(true);
       buildItemPane();
-      renderPalette();
+      renderPaletteKeepScroll();
       updateStatus(t('toast.pickObj', { label: itemDisplayName(cat, code) }));
-      closeDrawersOnMobile();
+      if (!keepPaletteOpenForVariants(cat, code)) closeDrawersOnMobile();
       if (cat === 2 && code === 32) openFluidPlaceDialog();
     };
     palette.appendChild(cell);
@@ -5907,6 +6048,12 @@ function stepBackgroundAnimation(now) {
   return true;
 }
 
+/** 85 号（EDIT 界面网格砖）：在基础图块上叠画 GM82 的 s_block85（右下角 85）。 */
+function drawBlock85Overlay(x, y) {
+  const img = getImage('s_block85', 0);
+  if (img && img.ok) ctx.drawImage(img, x, y, CELL, CELL);
+}
+
 function drawTerrain(lv, vx, vy, viewW, viewH) {
   const dim = !state.exportMode && isImitatorMode();
   if (dim) { ctx.save(); ctx.globalAlpha = 0.4; }
@@ -5927,6 +6074,7 @@ function drawTerrain(lv, vx, vy, viewW, viewH) {
       const info = sheet[String(id)];
       if (ready && info) {
         ctx.drawImage(sheetImg, info.x, info.y, 32, 32, cx * CELL, cy * CELL, 32, 32);
+        if (id === 85) drawBlock85Overlay(cx * CELL, cy * CELL);
       } else {
         ctx.fillStyle = info ? colors.block : colors.unmapped;
         ctx.fillRect(cx * CELL, cy * CELL, CELL, CELL);
@@ -6718,7 +6866,8 @@ function drawObjectIcon(item, ex, ey, alphaOverride) {
   if (item.cat === 0 && code === 49) {
     const vals = readExtra(0, 49, item.extra || '');
     const dir = Math.max(0, Math.min(3, vals.dir | 0));
-    const img = getImage('s_flamegun', dir);
+    let img = getImage(vals.cycle ? 's_flameguncycleb' : 's_flamegun', dir);
+    if (!img || !img.ok) img = getImage('s_flamegun', dir);
     if (!img || !img.ok) return false;
     const prev = ctx.globalAlpha;
     ctx.globalAlpha = prev * (alphaOverride ?? 1);
@@ -6775,10 +6924,18 @@ function drawObjectIcon(item, ex, ey, alphaOverride) {
     ctx.globalAlpha = prev;
     return true;
   }
-  const icon = iconFor(item.cat, code, {
+  const iconOpts = {
     color: (code === 27 || code === 28 || code === 29) ? (Number((item.extra || '')[0]) || 0) : 0,
     assist: state.colorAssist,
-  });
+  };
+  if (item.cat === 0) {
+    if (code === 17 || code === 22 || code === 37) {
+      iconOpts.dir = readExtra(0, code, item.extra || '').dir;
+    } else if (code === 43) {
+      iconOpts.shell = readExtra(0, 43, item.extra || '').shell;
+    }
+  }
+  const icon = iconFor(item.cat, code, iconOpts);
   if (!icon) return false;
   const img = getImage(icon.bank, icon.frame);
   if (!img || !img.ok) return false;
@@ -7064,6 +7221,7 @@ function drawHover(lv) {
     ctx.globalAlpha = 0.5;
     if (info && img && img.ok) {
       ctx.drawImage(img, info.x, info.y, 32, 32, cx * CELL, cy * CELL, CELL, CELL);
+      if (id === 85) drawBlock85Overlay(cx * CELL, cy * CELL);
     } else {
       ctx.fillStyle = colors.unmapped;
       ctx.fillRect(cx * CELL, cy * CELL, CELL, CELL);

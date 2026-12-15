@@ -9,7 +9,7 @@ import {
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
+import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
@@ -163,7 +163,7 @@ test('全景图特殊素材清单包含 GM82 精灵库', () => {
   vm.runInNewContext(src, sandbox);
   const banks = sandbox.window.SMWP_MANIFEST.banks;
   const required = [
-    's_roto', 's_troopagoldfly', 's_fishlabel', 's_swimfishbegin', 's_swimfishend',
+    's_block85', 's_waterlittle', 's_fish1', 's_roto', 's_troopagoldfly', 's_fishlabel', 's_swimfishbegin', 's_swimfishend',
     's_flyfishbegin', 's_flyfishend', 's_spike', 's_mfc', 's_troopashell', 's_trooparedshell',
     's_troopablueshell', 's_troopashellgold', 's_buzzyshell', 's_spinyshell',
     's_enemiesblock2', 's_enemiesblock3', 's_platforms', 's_platformlabels',
@@ -537,6 +537,29 @@ test('设备平台识别：移动 UA、iPadOS 触屏与桌面端', () => {
   assert.equal(detectMobilePlatform({ mobile: true, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }), true);
   assert.equal(detectMobilePlatform({ mobile: false, userAgent: 'Mozilla/5.0 (Linux; Android 14) Mobile' }), true);
   assert.equal(detectMobilePlatform({ mobile: false, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }), false);
+});
+
+test('敌人变体图标按龟壳/地刺/喷火枪类型映射到 GM82 精灵', () => {
+  const src = fs.readFileSync(path.join(HERE, '..', 'js', 'manifest.js'), 'utf8');
+  const sandbox = { window: {} };
+  vm.runInNewContext(src, sandbox);
+  const prev = globalThis.SMWP_MANIFEST;
+  globalThis.SMWP_MANIFEST = sandbox.window.SMWP_MANIFEST;
+  try {
+    assert.deepEqual(iconFor(0, 43, { shell: 0 }), { bank: 's_troopashell', frame: 0, ax: 16, ay: 16 });
+    assert.deepEqual(iconFor(0, 43, { shell: 5 }), { bank: 's_troopablueshell', frame: 3, ax: 16, ay: 16 });
+    assert.deepEqual(iconFor(0, 43, { shell: 11 }), { bank: 's_spinyshell', frame: 1, ax: 16, ay: 16 });
+    assert.deepEqual(iconFor(0, 17, { dir: 2 }), { bank: 's_groundpiranhaleft', frame: 2, ax: 16, ay: 16 });
+    assert.deepEqual(iconFor(0, 22, { dir: 1 }), { bank: 's_spike2', frame: 0, ax: 0, ay: 0 });
+    assert.deepEqual(iconFor(0, 37, { dir: 3 }), { bank: 's_mfc4', frame: 0, ax: 0, ay: 0 });
+    assert.deepEqual(iconFor(0, 49, { cycle: 0 }), { bank: 's_flamegun', frame: 0, ax: 0, ay: 0 });
+    assert.deepEqual(iconFor(0, 49, { cycle: 1 }), { bank: 's_flameguncycleb', frame: 0, ax: 0, ay: 0 });
+    // 类型越界时夹取到有效范围
+    assert.deepEqual(iconFor(0, 43, { shell: 99 }), { bank: 's_spinyshell', frame: 1, ax: 16, ay: 16 });
+  } finally {
+    if (prev === undefined) delete globalThis.SMWP_MANIFEST;
+    else globalThis.SMWP_MANIFEST = prev;
+  }
 });
 
 test('调色板图标采用统一比例，仅超过基准的大物件单独缩小', () => {

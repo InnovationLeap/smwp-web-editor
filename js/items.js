@@ -95,7 +95,37 @@ export function iconFor(cat, code, opts = {}) {
   const color = Math.max(0, Math.min(7, Number(opts.color) || 0));
   const assist = !!opts.assist;
   if (cat === 0) {
-    if (code === 49 && has('s_flamegun')) return { bank: 's_flamegun', frame: 0, ax: 0, ay: 0 };
+    const dir = Math.max(0, Math.min(3, Number(opts.dir ?? 0) || 0));
+    const shell = Math.max(0, Math.min(11, Number(opts.shell ?? 0) || 0));
+    if (code === 17) {
+      const bank = ['s_groundpiranhaup', 's_groundpiranhadown', 's_groundpiranhaleft', 's_groundpiranharight'][dir];
+      if (has(bank)) return { bank, frame: 2, ax: 16, ay: 16 };
+    }
+    if (code === 22) {
+      const bank = ['s_spike', 's_spike2', 's_spike3', 's_spike4'][dir];
+      if (has(bank)) return { bank, frame: 0, ax: 0, ay: 0 };
+    }
+    if (code === 37) {
+      const bank = ['s_mfc', 's_mfc2', 's_mfc3', 's_mfc4'][dir];
+      if (has(bank)) return { bank, frame: 0, ax: 0, ay: 0 };
+    }
+    if (code === 43) {
+      const table = [
+        ['s_troopashell', 0], ['s_troopashell', 1],
+        ['s_trooparedshell', 0], ['s_trooparedshell', 1],
+        ['s_troopablueshell', 0], ['s_troopablueshell', 3],
+        ['s_troopashellgold', 0], ['s_troopashellgold', 1],
+        ['s_buzzyshell', 0], ['s_buzzyshell', 1],
+        ['s_spinyshell', 0], ['s_spinyshell', 1],
+      ];
+      const [bank, frame] = table[shell];
+      if (has(bank)) return { bank, frame, ax: 16, ay: 16 };
+    }
+    if (code === 49) {
+      const bank = opts.cycle ? 's_flameguncycleb' : 's_flamegun';
+      if (has(bank)) return { bank, frame: 0, ax: 0, ay: 0 };
+      if (has('s_flamegun')) return { bank: 's_flamegun', frame: 0, ax: 0, ay: 0 };
+    }
     if (has('s_enemiesbank')) return { bank: 's_enemiesbank', frame: Math.max(0, code - 1), ax: 16, ay: 32 };
   }
   if (cat === 1) {

@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261215i">
+<link rel="stylesheet" href="css/app.css?v=20261215p">
 </head>
 <body>
 <header id="topbar">
   <div class="brand">
     <img class="logo-img" src="img/icon.png" alt="SMWP" width="26" height="26">
-    <span class="brand-text">Web Editor<small data-i18n="brand.sub">.smwl / .mfl</small></span>
+    <span class="brand-text"><span class="brand-prefix">SMWP </span>Web Editor<small data-i18n="brand.sub">.smwl / .mfl</small></span>
   </div>
   <div class="group">
     <button id="btn-new" data-i18n-title="btn.new">
@@ -101,9 +101,7 @@
       <button data-cat="2" data-i18n="tab.mark">标记</button>
       <button data-cat="3" data-i18n="tab.bonus">奖励</button>
     </nav>
-    <div class="panel-head">
-      <div id="palette-info" class="palette-info" data-i18n="palette.blockHint">地形：左键放置 / 右键擦除，Alt+左键吸取</div>
-    </div>
+    <div id="variant-bar" class="variant-bar hidden"></div>
     <div id="palette" class="palette"></div>
   </aside>
 
@@ -175,7 +173,7 @@
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261215i"></script>
-<script type="module" src="js/app.js?v=20261215i"></script>
+<script src="js/manifest.js?v=20261215p"></script>
+<script type="module" src="js/app.js?v=20261215p"></script>
 </body>
 </html>
