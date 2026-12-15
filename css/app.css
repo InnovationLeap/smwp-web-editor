@@ -391,7 +391,7 @@ aside {
   border-top: 1px solid var(--line);
 }
 
-/* 地形页：与 SMWP 编辑器一致，12 列 x 7 行 = 84 格（空格保留） */
+/* 方块页：与 SMWP 编辑器一致，12 列 x 7 行 = 84 格（空格保留） */
 .palette.blocks-grid {
   grid-template-columns: repeat(12, var(--block-cell, 22px));
   gap: 2px;
@@ -416,7 +416,7 @@ aside {
 .palette.blocks-grid .cell:hover .tag,
 .palette.blocks-grid .cell.active .tag { display: block; }
 
-/* 非地形分类：与 SMWP 编辑器一致，6 列 x 4 行 = 24 格（自动贴合侧栏宽度） */
+/* 非方块分类：与 SMWP 编辑器一致，6 列 x 4 行 = 24 格（自动贴合侧栏宽度） */
 .palette.gm-grid {
   grid-template-columns: repeat(6, var(--gm-cell, 42px));
   gap: 4px;

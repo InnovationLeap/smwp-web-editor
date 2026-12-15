@@ -80,7 +80,7 @@ test('真实关卡（若存在）全部 round-trip', async () => {
   }
 });
 
-test('修改地形 / 添加物件后能重新解析', async () => {
+test('修改方块 / 添加物件后能重新解析', async () => {
   const file = path.join(FIXTURES, 'plain.smwl');
   const { text } = await decodeLevelFile(new Uint8Array(fs.readFileSync(file)), file);
   const level = Level.parse(text, file);
@@ -222,7 +222,7 @@ test('FIX-11 round-trip 边界：BOM、非规范头部数字、未改网格行�
   assert.equal(old.serialize(), noBlocks);
 });
 
-test('FIX-03/EDIT-16 resizeLevel 迁移地形/物件/区域/水位并可撤销', async () => {
+test('FIX-03/EDIT-16 resizeLevel 迁移方块/物件/区域/水位并可撤销', async () => {
   const file = path.join(FIXTURES, 'plain.smwl');
   const { text } = await decodeLevelFile(new Uint8Array(fs.readFileSync(file)), file);
   const lv = Level.parse(text, file);
@@ -278,7 +278,7 @@ test('FIX-03/EDIT-16 resizeLevel 迁移地形/物件/区域/水位并可撤销',
   assert.equal(lv.getSetting('T1'), 132);
   assert.equal(lv.getSetting('T2'), 232);
 
-  // 撤销快照完整恢复（包括地形与原始网格文本）
+  // 撤销快照完整恢复（包括方块与原始网格文本）
   lv.restore(before);
   assert.equal(lv.serialize(), beforeText);
   assert.equal(lv.width, 640);
@@ -287,7 +287,7 @@ test('FIX-03/EDIT-16 resizeLevel 迁移地形/物件/区域/水位并可撤销',
   assert.equal(lv.cell(6, 5), 210);
 });
 
-test('EDIT-16 缩小越界给出警告；欠到最小尺寸时夹取；原始快照可恢复被裁地形', async () => {
+test('EDIT-16 缩小越界给出警告；欠到最小尺寸时夹取；原始快照可恢复被裁方块', async () => {
   const lv = Level.parse(blankLevelText(960, 640), 'big.smwl');
   // 在旧边界处放一个方块，缩小到 20x15 tiles 后应被裁剪，但快照能撤销恢复
   lv.setCell(21, 16, 88);
@@ -490,7 +490,7 @@ test('物品分类调色板摊平为同一页，原分页处保留分隔并去�
   assert.deepEqual(flat(9), []);
 });
 
-test('地形调色板摊平为同一页，保留页内空格、去掉页尾空格并加分隔', () => {
+test('方块调色板摊平为同一页，保留页内空格、去掉页尾空格并加分隔', () => {
   const flat = paletteBlockSlots([[1, 2, 0], [0, 3, 0], [0, 0, 0]]);
   assert.deepEqual(flat.map((slot) => (slot && slot.kind === 'separator' ? 'SEP' : slot)), [1, 2, 'SEP', 0, 3]);
   assert.deepEqual(paletteBlockSlots([]), []);

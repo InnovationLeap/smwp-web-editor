@@ -234,7 +234,7 @@ export function paletteCodes(cat) {
 
 /**
  * 调色板分页布局，逐项对照 GM82 前端（o_edmain.gml）：
- * - 非地形分类统一 6 列 × 4 行（每页 24 槽，空格保留为 null）；
+ * - 非方块分类统一 6 列 × 4 行（每页 24 槽，空格保留为 null）；
  * - 敌人：3 页，1–24 / 25–48 / 49（喷火枪）；
  * - 景物：2 页，第一页 01–12,13,22,23,24,14,15,19,20,21,16,17,18；第二页 25–46；
  * - 标记：单页，首格 PASSAGE（通道工具），其后 17,18,19,20,22–24,26–34，
@@ -310,7 +310,7 @@ export function paletteSlots(cat) {
   return flattenPalettePages(palettePages(cat), (slot) => slot === null);
 }
 
-/** 地形调色板同样摊平到一页；0 是原分页中的空格。 */
+/** 方块调色板同样摊平到一页；0 是原分页中的空格。 */
 export function paletteBlockSlots(blockPages) {
   return flattenPalettePages(blockPages || [], (slot) => !slot);
 }

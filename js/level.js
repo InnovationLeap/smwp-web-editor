@@ -352,7 +352,7 @@ export class Level {
     cx = Math.trunc(Number(cx));
     cy = Math.trunc(Number(cy));
     if (!Number.isFinite(cx) || !Number.isFinite(cy) || cx < 0 || cy < 0) return false;
-    // 极端情况下缺失地形块的无 BlocksDataStart 旧档：一旦写入地形就恢复标准块区
+    // 极端情况下缺失方块区的无 BlocksDataStart 旧档：一旦写入方块就恢复标准块区
     if (this.hasBlocksStart === false) {
       this.hasBlocksStart = true;
       if (this.hasBlocksEnd === false) this.hasBlocksEnd = true;
@@ -720,7 +720,7 @@ export function resizeLevel(level, { widthTiles, heightTiles, shiftX = 0, shiftY
     if (t2 > -64) level.setSetting('T2', Math.max(t2 + dy, -63));
   }
 
-  // 地形迁移：新网格 (tilesX+1)*(tilesY+1) 格，按 tile 平移，越界丢弃
+  // 方块网格迁移：新网格 (tilesX+1)*(tilesY+1) 格，按 tile 平移，越界丢弃
   const cols = w + 1;
   const rows = h + 1;
   const newGrid = Array.from({ length: rows }, () => new Array(cols).fill(0));
@@ -948,9 +948,9 @@ const CHECK_I18N = {
     'check.noExit': '缺少通关器（标记 217）',
     'check.gridInfo': '网格 {cw} x {ch} 格（{w} x {h} px）',
     'check.countCat': '{catLabel}：{n}',
-    'check.blockTotal': '地形方块总数：{n}',
+    'check.blockTotal': '方块总数：{n}',
     'parse.shortHeader': '文件不足 10 行，头部不完整',
-    'parse.noBlocksStart': '缺少 BlocksDataStart，按无地形关卡处理',
+    'parse.noBlocksStart': '缺少 BlocksDataStart，按无方块区关卡处理',
     'parse.noBlocksEnd': '缺少 BlocksEnd',
     'parse.badLine': '无法解析的物件行（第 {line} 行）：{text}',
   },
@@ -969,9 +969,9 @@ const CHECK_I18N = {
     'check.noExit': 'Missing level end (mark 217)',
     'check.gridInfo': 'Grid {cw} x {ch} cells ({w} x {h} px)',
     'check.countCat': '{catLabel}: {n}',
-    'check.blockTotal': 'Terrain blocks: {n}',
+    'check.blockTotal': 'Blocks: {n}',
     'parse.shortHeader': 'File has fewer than 10 lines; header is incomplete',
-    'parse.noBlocksStart': 'Missing BlocksDataStart; treated as a level without terrain',
+    'parse.noBlocksStart': 'Missing BlocksDataStart; treated as a level without blocks',
     'parse.noBlocksEnd': 'Missing BlocksEnd',
     'parse.badLine': 'Unparsable object line (line {line}): {text}',
   },
@@ -979,7 +979,7 @@ const CHECK_I18N = {
 
 const CAT_I18N = {
   zh: { 0: '敌人', 1: '景物', 2: '标记', 3: '奖励', 4: '通道连接', 6: '生成器' },
-  en: { 0: 'Enemies', 1: 'Scenery', 2: 'Marks', 3: 'Items', 4: 'Pipe connections', 6: 'Generators' },
+  en: { 0: 'Enemies', 1: 'Scenery', 2: 'Marks', 3: 'Bonus', 4: 'Pipe connections', 6: 'Generators' },
 };
 
 /** {key, vars} -> 本地化文本；也接受直接传入字符串 */

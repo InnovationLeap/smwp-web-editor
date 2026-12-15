@@ -6163,7 +6163,7 @@ function deleteItem(item) {
   buildItemPane();
 }
 
-/** 同步删除若干物件并修改某格地形（一次撤销记录；FIX/EDIT-05 联动词条使用） */
+/** 同步删除若干物件并修改某格方块（一次撤销记录；FIX/EDIT-05 联动词条使用） */
 function removeItemsAndSetCell(itemsToRemove, cx, cy, newCell, label) {
   const lv = state.level;
   if (!lv) return false;
@@ -6535,7 +6535,7 @@ function drawItemSprite(item, ex, ey) {
   }
 }
 
-/** GM8 层级：景物/模仿者(10) 在方块(9)与其余物件(6)之下；在绘制地形前调用 */
+/** GM8 层级：景物/模仿者(10) 在方块(9)与其余物件(6)之下；在绘制方块前调用 */
 function drawSceneryLayer(lv, vx, vy, viewW, viewH) {
   const margin = 256;
   for (const item of lv.items) {
@@ -6923,7 +6923,7 @@ function handleRightClick(cx, cy) {
   }
 }
 
-/** EDIT-06 超级删除：清空格内地形与所有物件（含同格 SOLID/SEALER；通道编号实时重排） */
+/** EDIT-06 超级删除：清空格内方块与所有物件（含同格 SOLID/SEALER；通道编号实时重排） */
 function deleteModeClear(cx, cy) {
   const lv = state.level;
   if (!lv) return;
