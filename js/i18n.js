@@ -164,6 +164,15 @@ const DICT = {
 
     'status.noLevel': '未打开关卡',
     'status.cell': '格 {cx},{cy}',
+    'status.mode.place': '摆放模式',
+    'status.mode.pan': '平移模式',
+    'status.mode.select': '选区模式',
+    'status.mode.delete': '删除模式',
+    'status.unsaved': '未保存',
+    'status.dirtyHint': '有未保存的修改',
+    'status.currentTool': '当前工具',
+    'status.zoomHint': '当前缩放',
+    'statusbar.label': '编辑器状态栏',
 
     'cat.0': '敌人',
     'cat.1': '景物',
@@ -995,6 +1004,15 @@ const DICT = {
 
     'status.noLevel': 'No level',
     'status.cell': 'cell {cx},{cy}',
+    'status.mode.place': 'Placing',
+    'status.mode.pan': 'Panning',
+    'status.mode.select': 'Selecting',
+    'status.mode.delete': 'Deleting',
+    'status.unsaved': 'Unsaved',
+    'status.dirtyHint': 'Unsaved changes',
+    'status.currentTool': 'Current tool',
+    'status.zoomHint': 'Zoom',
+    'statusbar.label': 'Editor status bar',
 
     'cat.0': 'Enemies',
     'cat.1': 'Scenery',

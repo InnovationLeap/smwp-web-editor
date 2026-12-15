@@ -17,6 +17,7 @@ import { shouldCommitTouchIntent, isFineTouchPlacement, touchLoupeWorldSize } fr
 import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, toggleRecentPin, recentEntryMatchesTool } from '../js/recent.js';
 import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue, WIZARD_STEP_OPTIONS, normalizeWizardStep, firstStepMultiple, quantizeStepValue, stepRangeValue, petalRadiusAt } from '../js/stepwizard.js';
 import { detectMobilePlatform } from '../js/platform.js';
+import { statusModeState } from '../js/status.js';
 import { AUTOPAIR_GROUPS, AUTOPAIR_CHECKS, autopairCheckFor, autopairChoiceValid, autopairPlan } from '../js/autopair.js';
 import { lightBitForItem, normalizeLightString, toggleLightBitInString, countLitBits, EXTRA_LIGHT_BITS } from '../js/lighting.js';
 import { easeInOutCubic, interpolateCubic, snapZoomScale } from '../js/camera.js';
@@ -1443,4 +1444,12 @@ test('代码显示关闭时体检消息不暴露物品/标记编号', () => {
   assert.ok(formatIssue(overlap, 'zh').includes('233'));
   assert.equal(formatIssue({ key: 'check.noStart' }, 'zh', { showCode: false }), '缺少起始点');
   assert.equal(formatIssue({ key: 'check.noExit' }, 'en', { showCode: false }), 'Missing level exit');
+});
+
+test('底部状态栏模式优先级：平移 > 选区 > 删除 > 摆放', () => {
+  assert.deepEqual(statusModeState(), { key: 'place', selectionMode: null });
+  assert.deepEqual(statusModeState({ deleteMode: true }), { key: 'delete', selectionMode: null });
+  assert.deepEqual(statusModeState({ selectionActive: true, selectionMode: 'full', deleteMode: true }), { key: 'select', selectionMode: 'FULL' });
+  assert.deepEqual(statusModeState({ panMode: true, selectionActive: true, deleteMode: true }), { key: 'pan', selectionMode: null });
+  assert.deepEqual(statusModeState({ selectionActive: true, selectionMode: '' }), { key: 'select', selectionMode: 'ANY' });
 });

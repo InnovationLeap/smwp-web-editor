@@ -31,6 +31,7 @@ import {
 } from './stepwizard.js';
 import { interpolateCubic, snapZoomScale } from './camera.js';
 import { detectMobilePlatform } from './platform.js';
+import { statusModeState } from './status.js';
 import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, toggleRecentPin, recentEntryMatchesTool } from './recent.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -394,7 +395,10 @@ const VARIANT_SPECS = {
     },
   }],
   '2-23': [{ key: 'halfOpen', labelKey: 'xf.halfOpen', min: 0, max: 1, def: 0 }],
-  '2-25': [{ key: 'bridgeStyle', labelKey: 'xf.bridgeStyle', min: 0, max: 18, def: 0 }],
+  '2-25': [
+    { key: 'bridgeStyle', labelKey: 'xf.bridgeStyle', min: 0, max: 18, def: 0 },
+    { key: 'bridgeType', labelKey: 'xf.bridgeType', min: 0, max: 5, def: 0 },
+  ],
   '2-27': [{ key: 'color', labelKey: 'xf.color', min: 0, max: 7, def: 0 }],
   '2-28': [{ key: 'color', labelKey: 'xf.color', min: 0, max: 7, def: 0 }],
   '2-29': [{ key: 'color', labelKey: 'xf.color', min: 0, max: 7, def: 0 }],
@@ -417,6 +421,22 @@ function setVariantValue(cat, code, spec, value) {
   const key = cat + '-' + code;
   if (!state.toolVariant[key]) state.toolVariant[key] = {};
   state.toolVariant[key][spec.key] = value;
+}
+
+/** 修改当前工具变体（物品库上方与底部状态栏共用），同步已选同编号物件。 */
+function changeToolVariant(spec, value, { restoreFocus } = {}) {
+  const tool = state.tool;
+  if (!tool || tool.kind !== 'object') return;
+  setVariantValue(tool.cat, tool.code, spec, value);
+  if (state.selected && state.selected.cat === tool.cat && state.selected.code === tool.code) {
+    applyVariantToSelected(spec, value);
+  }
+  toast(t('toast.variant', { label: variantBarLabel(spec), value: variantOptionLabel(spec, value) }));
+  renderPaletteKeepScroll();
+  renderRecentBar();
+  updateStatus();
+  if (restoreFocus) restoreFocus();
+  requestRender();
 }
 
 function toolDefaultExtra(cat, code) {
@@ -594,6 +614,7 @@ function applyWaterDelta(delta) {
   lv.setHeader('waterLevel', next);
   lv.dirty = true;
   requestRender();
+  updateStatus();
   clearTimeout(state.waterCommitTimer);
   state.waterCommitTimer = setTimeout(() => finishWaterSession(), 450);
 }
@@ -1979,6 +2000,7 @@ function toggleImitatorMode() {
   }
   renderPalette();
   updateImitatorUI();
+  updateStatus();
   requestRender();
 }
 
@@ -1988,6 +2010,7 @@ function adjustToolVariant(delta) {
     const next = nextImitatorBlock(currentImitatorBlock(), delta);
     setImitatorBlock(next);
     toast(t('toast.variant', { label: t('imitator.block'), value: String(next) }));
+    updateStatus();
     return true;
   }
   if (!tool || tool.kind !== 'object') return false;
@@ -2005,6 +2028,7 @@ function adjustToolVariant(delta) {
   renderRecentBar();
   if (state.selected && state.selected.cat === cat && state.selected.code === code) applyVariantToSelected(spec, next);
   toast(t('toast.variant', { label: variantBarLabel(spec), value: variantOptionLabel(spec, next) }));
+  updateStatus();
   requestRender();
   return true;
 }
@@ -2068,6 +2092,7 @@ function updateDeleteModeUI() {
   const box = $('#ed-delete-mode');
   if (box) box.checked = state.deleteMode;
   updateDocumentTitle();
+  updateStatus();
   requestRender();
 }
 
@@ -2264,24 +2289,133 @@ function fitView() {
 }
 
 function updateZoomLabel() {
-  $('#zoom-label').textContent = `${Math.round(state.view.scale * 100)}%`;
+  const text = `${Math.round(state.view.scale * 100)}%`;
+  const label = $('#zoom-label');
+  if (label) label.textContent = text;
+  const statusZoom = $('#status-zoom');
+  if (statusZoom) statusZoom.textContent = text;
+}
+
+/** 底部状态栏的模式标签：摆放 / 平移 / 选区（含匹配模式）/ 删除。 */
+function currentStatusMode() {
+  const mode = statusModeState({
+    panMode: state.panMode,
+    selectionActive: state.selection.active,
+    selectionMode: state.selection.mode,
+    deleteMode: state.deleteMode,
+  });
+  if (mode.key === 'select') return { key: mode.key, label: `${t('status.mode.select')} · ${mode.selectionMode}` };
+  return { key: mode.key, label: t('status.mode.' + mode.key) };
+}
+
+/** 当前工具的类别与名称。 */
+function currentToolStatus() {
+  const tool = state.tool;
+  if (!tool) return { cat: '', name: '' };
+  if (tool.kind === 'block') return { cat: t('tab.terrain'), name: blockDisplayName(tool.id) };
+  if (tool.kind === 'eraser') return { cat: '', name: t('btn.eraser') };
+  if (tool.kind === 'pipe') return { cat: t('tab.mark'), name: t('recent.pipeName') };
+  if (tool.kind === 'object') return { cat: catLabel(tool.cat), name: itemDisplayName(tool.cat, tool.code) };
+  return { cat: '', name: '' };
+}
+
+let statusToolSig = '';
+
+/** 底部状态栏左侧：当前工具 + 变体切换（与物品库上方的选择器共用同一份状态）。 */
+function updateToolStatus() {
+  const catEl = $('#tool-chip-cat');
+  const nameEl = $('#tool-chip-name');
+  const variantsEl = $('#tool-chip-variants');
+  if (!catEl || !nameEl || !variantsEl) return;
+  const tool = state.tool;
+  const info = currentToolStatus();
+  const specs = tool && tool.kind === 'object' ? variantSpecsFor(tool.cat, tool.code) : [];
+  const sig = [
+    getLang(), state.showCode ? '1' : '0',
+    tool ? tool.kind : '',
+    tool && tool.kind === 'object' ? `${tool.cat}:${tool.code}` : (tool && tool.id != null ? String(tool.id) : ''),
+    specs.map((s) => s.key).join(','), info.cat, info.name,
+  ].join('|');
+  if (sig !== statusToolSig) {
+    statusToolSig = sig;
+    catEl.textContent = info.cat;
+    catEl.classList.toggle('hidden', !info.cat);
+    nameEl.textContent = info.name;
+    variantsEl.innerHTML = '';
+    for (const spec of specs) {
+      const label = document.createElement('label');
+      label.className = 'status-variant';
+      const text = document.createElement('span');
+      text.className = 'status-variant-label';
+      text.textContent = variantBarLabel(spec);
+      label.appendChild(text);
+      const select = document.createElement('select');
+      select.dataset.statusVariant = spec.key;
+      select.setAttribute('aria-label', variantBarLabel(spec));
+      for (let value = spec.min; value <= spec.max; value++) {
+        const opt = document.createElement('option');
+        opt.value = String(value);
+        opt.textContent = variantOptionLabel(spec, value);
+        select.appendChild(opt);
+      }
+      select.onchange = () => {
+        if (!state.tool || state.tool.kind !== 'object') return;
+        changeToolVariant(spec, Number(select.value));
+      };
+      label.appendChild(select);
+      variantsEl.appendChild(label);
+    }
+  }
+  if (specs.length && tool && tool.kind === 'object') {
+    for (const select of variantsEl.querySelectorAll('select[data-status-variant]')) {
+      const spec = specs.find((s) => s.key === select.dataset.statusVariant);
+      if (!spec) continue;
+      const value = String(getVariantValue(tool.cat, tool.code, spec));
+      if (select.value !== value) select.value = value;
+    }
+  }
+  const chip = $('#tool-chip');
+  if (chip) chip.title = [t('status.currentTool'), info.cat, info.name].filter(Boolean).join(' · ');
 }
 
 function updateStatus(extra = '') {
+  updateToolStatus();
   const lv = state.level;
-  if (!lv) { $('#status').textContent = t('status.noLevel'); return; }
-  const version = lv.settings.has('version') ? lv.settings.get('version').value : '—';
-  const parts = [
-    state.fileName || 'untitled',
-    `${lv.width}×${lv.height}`,
-    `v${version}`,
-    state.encoding === 'gb18030' ? t('enc.gb18030') : t('enc.utf8'),
-    `${Math.round(state.view.scale * 100)}%`,
-    t('status.cell', { cx: state.hover.cx, cy: state.hover.cy }),
-  ];
-  if (state.panMode) parts.push(t('pan.status'));
-  if (extra) parts.push(extra);
-  $('#status').textContent = parts.join(' · ');
+  const fileEl = $('#status-file');
+  if (fileEl) {
+    const fileName = lv ? (state.fileName || 'untitled') : t('status.noLevel');
+    fileEl.textContent = fileName;
+    fileEl.title = fileName;
+  }
+  const dirtyEl = $('#status-dirty');
+  if (dirtyEl) {
+    const dirty = !!(lv && lv.dirty);
+    dirtyEl.classList.toggle('hidden', !dirty);
+    dirtyEl.textContent = dirty ? t('status.unsaved') : '';
+    dirtyEl.title = dirty ? t('status.dirtyHint') : '';
+  }
+  const cellEl = $('#status-cell');
+  if (cellEl) {
+    const showCell = !!(lv && state.hoverActive && state.hover.cx >= 0 && state.hover.cy >= 0);
+    cellEl.textContent = showCell ? t('status.cell', { cx: state.hover.cx, cy: state.hover.cy }) : '';
+    cellEl.classList.toggle('hidden', !showCell);
+  }
+  const zoomEl = $('#status-zoom');
+  if (zoomEl) {
+    zoomEl.textContent = `${Math.round(state.view.scale * 100)}%`;
+    zoomEl.title = t('status.zoomHint');
+  }
+  const modeEl = $('#status-mode');
+  if (modeEl) {
+    const mode = currentStatusMode();
+    modeEl.textContent = mode.label;
+    modeEl.dataset.mode = mode.key;
+  }
+  const msgEl = $('#status-msg');
+  if (msgEl) {
+    msgEl.textContent = extra || '';
+    msgEl.title = extra || '';
+  }
 }
 
 function cellAt(worldX, worldY) {
@@ -3921,20 +4055,15 @@ function renderVariantBar() {
     }
     select.value = String(getVariantValue(tool.cat, tool.code, spec));
     select.onchange = () => {
-      const value = Number(select.value);
       const keepFocus = document.activeElement === select;
-      setVariantValue(tool.cat, tool.code, spec, value);
-      if (state.selected && state.selected.cat === tool.cat && state.selected.code === tool.code) {
-        applyVariantToSelected(spec, value);
-      }
-      toast(t('toast.variant', { label: variantBarLabel(spec), value: variantOptionLabel(spec, value) }));
-      renderPaletteKeepScroll();
-      renderRecentBar();
-      if (keepFocus) {
-        const again = document.querySelector(`#variant-bar select[data-variant-key="${spec.key}"]`);
-        if (again) again.focus();
-      }
-      requestRender();
+      changeToolVariant(spec, Number(select.value), {
+        restoreFocus: keepFocus
+          ? () => {
+            const again = document.querySelector(`#variant-bar select[data-variant-key="${spec.key}"]`);
+            if (again) again.focus();
+          }
+          : null,
+      });
     };
     row.appendChild(select);
     bar.appendChild(row);
@@ -8341,6 +8470,7 @@ function cycleSelectionModeType() {
     sel.items = res.items;
   }
   updateSelectionUI();
+  updateStatus();
   requestRender();
   toast(t('sel.modeChanged', { mode: t('sel.mode.' + sel.mode) }));
 }
