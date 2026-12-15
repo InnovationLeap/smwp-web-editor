@@ -9,7 +9,7 @@ import {
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
+import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
@@ -385,6 +385,83 @@ test('FIX-06 setCell 拒绝负坐标并同步网格尺寸，FIX-02/FIX-07 面板
   assert.equal(isValidPlaceableObject(2, 5), false);
   assert.equal(isValidPlaceableObject(2, 200), false);
   assert.equal(isValidPlaceableObject(0, 1), true);
+});
+
+test('调色板分页布局遵循 GM82 前端（6x4、标记含首格 PASSAGE 与运输桥）', () => {
+  const tag = (slot) => (slot === null ? null
+    : slot.kind === 'pipe' ? 'PIPE'
+      : slot.bridgeType !== undefined ? '25/' + slot.bridgeType : slot.code);
+  const matrix = (cat) => palettePages(cat).map((page) => page.map(tag));
+  const fill = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+
+  // 敌人：3 页，每页 6x4；1–24 / 25–48 / 49
+  const enemies = matrix(0);
+  assert.equal(enemies.length, 3);
+  assert.deepEqual(enemies[0], fill(24, (i) => i + 1));
+  assert.deepEqual(enemies[1], fill(24, (i) => i + 25));
+  assert.deepEqual(enemies[2], [49, ...fill(23, () => null)]);
+  for (const page of enemies) assert.equal(page.length, 24);
+
+  // 景物：2 页；第一页顺序按 o_edmain _sc_list，第二页 25–46，末尾留空
+  const scenery = matrix(1);
+  assert.deepEqual(scenery[0], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 22, 23, 24, 14, 15, 19, 20, 21, 16, 17, 18]);
+  assert.deepEqual(scenery[1], [...fill(22, (i) => i + 25), null, null]);
+
+  // 标记：单页 6x4；首格 PASSAGE，其后 17,18,19,20,22,23,24,26,27,28,29,30,31,32,33,34；
+  // 第 3 行第 6 格留空，末行 6 格为运输桥 25 的类型 0–5
+  const marks = matrix(2);
+  assert.equal(marks.length, 1);
+  assert.deepEqual(marks[0], [
+    'PIPE', 17, 18, 19, 20, 22,
+    23, 24, 26, 27, 28, 29,
+    30, 31, 32, 33, 34, null,
+    '25/0', '25/1', '25/2', '25/3', '25/4', '25/5',
+  ]);
+  // 管道不再是独立分类；标记页首格为 pipe 槽，点击应选通道工具
+  const pipeSlot = palettePages(2)[0][0];
+  assert.equal(pipeSlot.kind, 'pipe');
+  assert.equal(palettePages(2)[0][18].bridgeType, 0);
+  assert.equal(palettePages(2)[0][23].bridgeType, 5);
+
+  // 奖励：2 页；第一页 01–12,19–24,13–18；第二页 25–27
+  const bonus = matrix(3);
+  assert.deepEqual(bonus[0], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 19, 20, 21, 22, 23, 24, 13, 14, 15, 16, 17, 18]);
+  assert.deepEqual(bonus[1], [25, 26, 27, ...fill(21, () => null)]);
+});
+
+test('调色板 6x4 布局与 GM82 光照图标位置一致', () => {
+  const bitAt = (cat, page, col, row) => {
+    const slot = palettePages(cat)[page][row * 6 + col];
+    return slot && slot.kind === 'object' ? lightBitForItem(slot.cat, slot.code) : 0;
+  };
+  // 标记页：ed_light_draw.gml option_open=4
+  assert.equal(bitAt(2, 0, 3, 0), 1);   // 起始点 19
+  assert.equal(bitAt(2, 0, 0, 2), 2);   // 冰块 30
+  for (let c = 0; c < 6; c++) assert.equal(bitAt(2, 0, c, 3), 3); // 运输桥整行
+  assert.equal(bitAt(2, 0, 2, 1), 10);  // 信息砖 26
+  assert.equal(bitAt(2, 0, 3, 1), 10);  // 开关砖 27
+  assert.equal(bitAt(2, 0, 2, 2), 10);  // 流体 32
+  assert.equal(bitAt(2, 0, 4, 1), 69);  // 阴阳 A 28
+  assert.equal(bitAt(2, 0, 5, 1), 69);  // 阴阳 B 29
+  // 景物页
+  assert.equal(bitAt(1, 0, 5, 0), 4);
+  assert.equal(bitAt(1, 0, 5, 1), 5);
+  assert.equal(bitAt(1, 0, 4, 2), 6);
+  assert.equal(bitAt(1, 0, 5, 3), 7);
+  assert.equal(bitAt(1, 1, 4, 1), 8);
+  assert.equal(bitAt(1, 1, 1, 2), 9);
+  // 奖励页
+  for (let c = 0; c < 6; c++) assert.equal(bitAt(3, 0, c, 0), 10);
+  assert.equal(bitAt(3, 0, 0, 3), 10);
+  for (let c = 0; c < 6; c++) assert.equal(bitAt(3, 0, c, 2), 11 + c);
+  assert.equal(bitAt(3, 0, 2, 3), 17);
+  assert.equal(bitAt(3, 0, 3, 3), 17);
+  assert.equal(bitAt(3, 0, 5, 3), 18);
+  assert.equal(bitAt(3, 1, 0, 0), 10);
+  assert.equal(bitAt(3, 1, 2, 0), 71);
+  // 敌人第一页行 0/1
+  for (let c = 0; c < 6; c++) assert.equal(bitAt(0, 0, c, 0), 19 + c);
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map((c) => bitAt(0, 0, c, 1)), [24, 25, 25, 26, 27, 28]);
 });
 
 test('保存历史在无 IndexedDB 环境优雅降级', async () => {

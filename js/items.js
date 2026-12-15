@@ -157,11 +157,68 @@ export function paletteCodes(cat) {
     list.push(44, 45, 46);
     return list;
   }
-  // GM8 当前标记面板：17–20、22–34（coto 1–16、21 为旧档兼容项，只读显示，不在面板提供）
+  // GM8 标记可用编号：17–20、22–34（coto 1–16、21 为旧档兼容项，只读显示，不在面板提供）；
+  // 实际面板排列（含首格 PASSAGE 与 6 种运输桥）见 palettePages(2)。
   if (cat === 2) return [...Array.from({ length: 4 }, (_, i) => 17 + i), ...Array.from({ length: 13 }, (_, i) => 22 + i)];
   if (cat === 3) {
     const frames = (banks.s_edbonusbank && banks.s_edbonusbank.frames) || 27;
     return Array.from({ length: frames }, (_, i) => i + 1);
+  }
+  return [];
+}
+
+/**
+ * 调色板分页布局，逐项对照 GM82 前端（o_edmain.gml）：
+ * - 非地形分类统一 6 列 × 4 行（每页 24 槽，空格保留为 null）；
+ * - 敌人：3 页，1–24 / 25–48 / 49（喷火枪）；
+ * - 景物：2 页，第一页 01–12,13,22,23,24,14,15,19,20,21,16,17,18；第二页 25–46；
+ * - 标记：单页，首格 PASSAGE（通道工具），其后 17,18,19,20,22–24,26–34，
+ *   第 3 行第 6 格留空，末行 6 格为运输桥 25 的类型 0–5（运输桥样式由滚轮/Q 切换）；
+ * - 奖励：2 页，第一页 01–12,19–24,13–18；第二页 25–27。
+ * 槽位结构：{ kind: 'pipe' } | { kind: 'object', cat, code, bridgeType? } | null。
+ */
+export function palettePages(cat) {
+  const pad = (arr) => {
+    const out = arr.slice(0, 24);
+    while (out.length < 24) out.push(null);
+    return out;
+  };
+  const obj = (c, code, extra = {}) => ({ kind: 'object', cat: c, code, ...extra });
+  if (cat === 0) {
+    const codes = paletteCodes(0);
+    const pages = [];
+    for (let i = 0; i < codes.length; i += 24) {
+      pages.push(pad(codes.slice(i, i + 24).map((code) => obj(0, code))));
+    }
+    return pages;
+  }
+  if (cat === 1) {
+    const page0 = [
+      ...Array.from({ length: 12 }, (_, i) => i + 1),
+      13, 22, 23, 24, 14, 15, 19, 20, 21, 16, 17, 18,
+    ];
+    const page1 = Array.from({ length: 22 }, (_, i) => i + 25);
+    return [pad(page0.map((code) => obj(1, code))), pad(page1.map((code) => obj(1, code)))];
+  }
+  if (cat === 2) {
+    const page = [
+      { kind: 'pipe' },
+      ...[17, 18, 19, 20, 22].map((code) => obj(2, code)),
+      ...[23, 24, 26, 27, 28, 29].map((code) => obj(2, code)),
+      ...[30, 31, 32, 33, 34].map((code) => obj(2, code)),
+      null,
+      ...Array.from({ length: 6 }, (_, i) => obj(2, 25, { bridgeType: i })),
+    ];
+    return [page];
+  }
+  if (cat === 3) {
+    const page0 = [
+      ...Array.from({ length: 12 }, (_, i) => i + 1),
+      19, 20, 21, 22, 23, 24,
+      13, 14, 15, 16, 17, 18,
+    ];
+    const page1 = [25, 26, 27];
+    return [pad(page0.map((code) => obj(3, code))), pad(page1.map((code) => obj(3, code)))];
   }
   return [];
 }

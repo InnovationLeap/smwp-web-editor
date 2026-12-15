@@ -11,7 +11,7 @@ import {
   pipeEditorPos, pipeStoredY, sortedPassages,
 } from './level.js';
 import {
-  paletteCodes, iconFor, itemName, codeLabel, toEditor, toStored,
+  palettePages, iconFor, itemName, codeLabel, toEditor, toStored,
   extraFields, readExtra, writeExtra, isValidPlaceableObject, setObjectOffsetCorrection,
 } from './items.js';
 import { t, setLang, getLang, initLang, applyStatic } from './i18n.js';
@@ -69,6 +69,7 @@ const state = {
   toolBeforeEraser: null,
   eraserCell: null,
   page: 0,
+  palettePage: { 0: 0, 1: 0, 2: 0, 3: 0 },
   selected: null,
   view: { x: 0, y: 0, scale: 1 },
   hover: { cx: -1, cy: -1 },
@@ -424,6 +425,19 @@ function buildToolExtra(cat, code) {
     }
   }
   return raw;
+}
+
+/** 运输桥 25 当前工具类型（0..5）与样式（0..18；样式由滚轮/Q 修改） */
+function currentBridgeType() {
+  const store = state.toolVariant['2-25'];
+  const n = store && store.bridgeType !== undefined ? Number(store.bridgeType) : 0;
+  return Number.isFinite(n) ? Math.max(0, Math.min(5, n | 0)) : 0;
+}
+
+function currentBridgeStyle() {
+  const store = state.toolVariant['2-25'];
+  const n = store && store.bridgeStyle !== undefined ? Number(store.bridgeStyle) : 0;
+  return Number.isFinite(n) ? Math.max(0, Math.min(18, n | 0)) : 0;
 }
 
 function variantLabel(spec) {
@@ -1159,6 +1173,7 @@ function adjustToolVariant(delta) {
   const next = ((cur - spec.def + delta) % span + span) % span + spec.def;
   if (next === cur) return true;
   setVariantValue(cat, code, spec, next);
+  if (cat === 2 && code === 25) renderPalette();
   if (state.selected && state.selected.cat === cat && state.selected.code === code) applyVariantToSelected(spec, next);
   toast(t('toast.variant', { label: variantLabel(spec), value: String(next) }));
   requestRender();
@@ -2525,6 +2540,100 @@ async function exportPanorama(trigger) {
 /* 调色板                                                               */
 /* ------------------------------------------------------------------ */
 
+/** 以 bank 帧内容包围盒生成调色板图标层（bg-image / size / position） */
+function paletteIconLayer(bank, frame, boxSize, inner) {
+  const size = (MANIFEST.bankSizes || {})[bank];
+  const box = ((MANIFEST.bankFrames || {})[bank] || [])[frame];
+  if (!size || !box) return null;
+  const bw = box[2] - box[0];
+  const bh = box[3] - box[1];
+  if (bw <= 0 || bh <= 0) return null;
+  const scale = Math.min(boxSize / bw, boxSize / bh);
+  return {
+    image: `url("${SPRITE_BASE}${bank}/${frame}.png")`,
+    size: `${size[0] * scale}px ${size[1] * scale}px`,
+    pos: `${(inner - bw * scale) / 2 - box[0] * scale}px ${(inner - bh * scale) / 2 - box[1] * scale}px`,
+  };
+}
+
+/** 运输桥调色板格：桥条（样式）+ 方向标记（类型）叠放，对应 GM82 标记页末行 6 格 */
+function applyBridgePaletteIcon(cell, style, type, cellSize) {
+  const inner = cellSize - 2;
+  const boxSize = Math.max(16, cellSize - 6);
+  const layers = [
+    paletteIconLayer('s_platformlabels', type, boxSize, inner),
+    paletteIconLayer('s_platforms', style, boxSize, inner),
+  ].filter(Boolean);
+  if (!layers.length) {
+    cell.innerHTML = '<span class="empty">25</span>';
+    return;
+  }
+  cell.style.backgroundImage = layers.map((l) => l.image).join(', ');
+  cell.style.backgroundSize = layers.map((l) => l.size).join(', ');
+  cell.style.backgroundPosition = layers.map((l) => l.pos).join(', ');
+  cell.style.imageRendering = 'pixelated';
+}
+
+/** 通道（PASSAGE）调色板格：用方块 5/6/7/8 拼 2×2 水管，对应 GM82 标记页首格 */
+function applyPipePaletteIcon(cell, cellSize) {
+  const infos = [5, 6, 7, 8].map((id) => MANIFEST.blockCells[String(id)]);
+  const inner = cellSize - 2;
+  if (infos.some((x) => !x)) {
+    cell.style.backgroundImage = `url("${SPRITE_BASE}s_enemiesblock2/0.png")`;
+    cell.style.backgroundSize = '32px 32px';
+    cell.style.backgroundPosition = 'center';
+    cell.style.imageRendering = 'pixelated';
+    return;
+  }
+  const gap = 2;
+  const tile = Math.max(8, Math.floor((inner - gap) / 2));
+  const total = tile * 2 + gap;
+  const x0 = Math.floor((inner - total) / 2);
+  const y0 = Math.floor((inner - total) / 2);
+  const scale = tile / CELL;
+  const quads = [[0, 0], [1, 0], [0, 1], [1, 1]];
+  const images = [];
+  const sizes = [];
+  const positions = [];
+  infos.forEach((info, i) => {
+    const [qx, qy] = quads[i];
+    images.push(`url("${SHEET_URL}")`);
+    sizes.push(`${384 * scale}px ${1312 * scale}px`);
+    positions.push(`${x0 + qx * (tile + gap) - info.x * scale}px ${y0 + qy * (tile + gap) - info.y * scale}px`);
+  });
+  cell.style.backgroundImage = images.join(', ');
+  cell.style.backgroundSize = sizes.join(', ');
+  cell.style.backgroundPosition = positions.join(', ');
+  cell.style.imageRendering = 'pixelated';
+}
+
+function selectPipeTool() {
+  state.tool = { kind: 'pipe' };
+  state.pipeWizard = null;
+  state.accurate = null;
+  markToolSelected();
+  state.selected = null;
+  buildItemPane();
+  renderPalette();
+  updateStatus(t('pipe.stepStart'));
+  toast(t('pipe.stepStart'));
+  closeDrawersOnMobile();
+}
+
+function selectBridgeTool(type) {
+  const bridgeType = Math.max(0, Math.min(5, Number(type) || 0));
+  state.tool = { kind: 'object', cat: 2, code: 25 };
+  state.pipeWizard = null;
+  state.accurate = null;
+  state.toolVariant['2-25'] = { ...(state.toolVariant['2-25'] || {}), bridgeType };
+  markToolSelected();
+  state.selected = null;
+  buildItemPane();
+  renderPalette();
+  updateStatus(t('toast.pickObj', { label: `${itemDisplayName(2, 25)} · ${t('xf.bridgeType' + bridgeType)}` }));
+  closeDrawersOnMobile();
+}
+
 function renderPalette() {
   updateEraserButtons();
   const palette = $('#palette');
@@ -2536,6 +2645,8 @@ function renderPalette() {
 
   if (catKey === 'block') {
     // 与 SMWP 编辑器一致：每页 12 列 x 7 行、共 84 格，空格保留（global.blocks_palette 原样）
+    palette.classList.remove('gm-grid');
+    palette.style.removeProperty('--gm-cell');
     palette.classList.add('blocks-grid');
     const gap = 2;
     const avail = (palette.clientWidth || 290) - 16 - gap * 11;
@@ -2593,50 +2704,87 @@ function renderPalette() {
   pages.style.display = 'none';
   palette.classList.remove('blocks-grid');
   palette.style.removeProperty('--block-cell');
+  palette.classList.add('gm-grid');
+  const gmGap = 4;
+  const gmAvail = (palette.clientWidth || 290) - 16 - gmGap * 5;
+  const cellSize = Math.max(28, Math.floor(gmAvail / 6));
+  palette.style.setProperty('--gm-cell', cellSize + 'px');
 
-  if (catKey === '4') {
-    $('#palette-info').textContent = t('palette.pipeHint');
-    const cell = document.createElement('button');
-    cell.className = 'cell' + (state.tool.kind === 'pipe' ? ' active' : '');
-    cell.style.backgroundImage = `url("${SPRITE_BASE}s_enemiesblock2/0.png")`;
-    cell.style.backgroundSize = '32px 32px';
-    cell.style.backgroundPosition = 'center';
-    cell.style.backgroundRepeat = 'no-repeat';
-    cell.style.imageRendering = 'pixelated';
-    const tag = document.createElement('span');
-    tag.className = 'tag';
-    tag.textContent = '4';
-    cell.appendChild(tag);
-    cell.title = t('pipe.toolHint');
-    cell.onclick = () => {
-      state.tool = { kind: 'pipe' };
-      state.pipeWizard = null;
-      state.accurate = null;
-      markToolSelected();
-      state.selected = null;
-      buildItemPane();
-      renderPalette();
-      updateStatus(t('pipe.stepStart'));
-      toast(t('pipe.stepStart'));
-      closeDrawersOnMobile();
-    };
-    palette.appendChild(cell);
-    return;
-  }
   const cat = Number(catKey);
-  $('#palette-info').textContent = t('palette.objHint', { cat: catLabel(cat) });
+  const gridPages = palettePages(cat);
+  const totalPages = Math.max(1, gridPages.length);
+  const pageIndex = Math.min(totalPages - 1, Math.max(0, state.palettePage[cat] | 0));
+  state.palettePage[cat] = pageIndex;
+  if (totalPages > 1) {
+    pages.style.display = 'flex';
+    const addPageBtn = (label, target, opts) => {
+      opts = opts || {};
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      if (opts.active) b.className = 'active';
+      if (opts.disabled) b.disabled = true;
+      if (opts.aria) b.setAttribute('aria-label', opts.aria);
+      b.onclick = () => {
+        if (opts.disabled) return;
+        state.palettePage[cat] = target;
+        renderPalette();
+      };
+      pages.appendChild(b);
+    };
+    addPageBtn('‹', pageIndex - 1, { disabled: pageIndex === 0, aria: t('palette.prev') });
+    for (let p = 0; p < totalPages; p++) addPageBtn(String(p + 1), p, { active: p === pageIndex });
+    addPageBtn('›', pageIndex + 1, { disabled: pageIndex === totalPages - 1, aria: t('palette.next') });
+  } else {
+    pages.style.display = 'none';
+  }
+  let paletteHint;
+  if (cat === 2) paletteHint = t(state.tool.kind === 'pipe' ? 'palette.pipeHint' : 'palette.markHint');
+  else paletteHint = t('palette.objHint', { cat: catLabel(cat) });
+  $('#palette-info').textContent = totalPages > 1
+    ? t('palette.page', { page: pageIndex + 1, pages: totalPages }) + ' · ' + paletteHint
+    : paletteHint;
+
   const lightStr = getLightString();
-  for (const code of paletteCodes(cat)) {
+  const bridgeStyle = currentBridgeStyle();
+  const slots = gridPages[pageIndex] || [];
+  for (const slot of slots) {
+    if (!slot) {
+      const spare = document.createElement('div');
+      spare.className = 'slot';
+      palette.appendChild(spare);
+      continue;
+    }
+    if (slot.kind === 'pipe') {
+      const cell = document.createElement('button');
+      cell.className = 'cell' + (state.tool.kind === 'pipe' ? ' active' : '');
+      cell.title = t('pipe.toolHint');
+      applyPipePaletteIcon(cell, cellSize);
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = '4';
+      cell.appendChild(tag);
+      cell.onclick = selectPipeTool;
+      palette.appendChild(cell);
+      continue;
+    }
+    const code = slot.code;
+    const isBridge = cat === 2 && code === 25 && slot.bridgeType !== undefined;
+    let active = state.tool.kind === 'object' && state.tool.cat === cat && state.tool.code === code;
+    if (active && isBridge) active = currentBridgeType() === slot.bridgeType;
     const cell = document.createElement('button');
-    cell.className = 'cell' + (state.tool.kind === 'object' && state.tool.cat === cat && state.tool.code === code ? ' active' : '');
-    if (cat === 1 && code === 42) {
+    cell.className = 'cell' + (active ? ' active' : '');
+    if (isBridge) {
+      applyBridgePaletteIcon(cell, bridgeStyle, slot.bridgeType, cellSize);
+    } else if (cat === 1 && code === 42) {
       // 模仿者：面板里画默认方块 1，并标注 42
       const info = MANIFEST.blockCells['1'];
       if (info) {
-        const scale = 40 / CELL;
+        const scale = (cellSize - 4) / CELL;
+        const inner = cellSize - 2;
         cell.style.backgroundImage = `url("${SHEET_URL}")`;
         cell.style.backgroundSize = `${384 * scale}px ${1312 * scale}px`;
-        cell.style.backgroundPosition = `${-info.x * scale}px ${-info.y * scale}px`;
+        cell.style.backgroundPosition = `${(inner - 32 * scale) / 2 - info.x * scale}px ${(inner - 32 * scale) / 2 - info.y * scale}px`;
         cell.style.imageRendering = 'pixelated';
       }
     } else {
@@ -2651,9 +2799,10 @@ function renderPalette() {
           // manifest 里的 box 是 PIL getbbox 的 [left, top, right, bottom]，要换算成宽高再居中
           const bw = box[2] - box[0];
           const bh = box[3] - box[1];
-          const scale = Math.min(36 / bw, 36 / bh);
-          // 背景定位区域是 padding-box（40px 格子去掉 1px 边框 = 38px）
-          const inner = 38;
+          // 按当前格子尺寸缩放：背景定位区域是 padding-box（cellSize - 2）
+          const inner = cellSize - 2;
+          const iconBox = Math.max(14, Math.min(44, cellSize - 4));
+          const scale = Math.min(iconBox / bw, iconBox / bh);
           cell.style.backgroundImage = `url("${SPRITE_BASE}${icon.bank}/${icon.frame}.png")`;
           cell.style.backgroundSize = `${size[0] * scale}px ${size[1] * scale}px`;
           cell.style.backgroundPosition =
@@ -2688,8 +2837,11 @@ function renderPalette() {
       cell.appendChild(bulb);
       cell.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); toggleLightBit(lightBit); };
     }
-    cell.title = itemDisplayName(cat, code);
+    cell.title = isBridge
+      ? itemDisplayName(2, 25) + ' · ' + t('xf.bridgeType' + slot.bridgeType) + ' · ' + t('xf.bridgeStyle' + bridgeStyle)
+      : itemDisplayName(cat, code);
     cell.onclick = () => {
+      if (isBridge) { selectBridgeTool(slot.bridgeType); return; }
       state.tool = { kind: 'object', cat, code };
       state.pipeWizard = null;
       state.accurate = null;
@@ -7333,6 +7485,14 @@ function pickAt(cx, cy) {
     if (it.cat === 1 && it.code === 42) {
       const b = readExtra(1, 42, it.extra).block;
       state.toolVariant['1-42'] = { ...(state.toolVariant['1-42'] || {}), block: isValidImitatorBlock(b) ? b : 1 };
+    }
+    if (it.cat === 2 && it.code === 25) {
+      const bv = readExtra(2, 25, it.extra || '');
+      state.toolVariant['2-25'] = {
+        ...(state.toolVariant['2-25'] || {}),
+        bridgeType: Math.max(0, Math.min(5, bv.bridgeType | 0)),
+        bridgeStyle: Math.max(0, Math.min(18, bv.bridgeStyle | 0)),
+      };
     }
     markToolSelected();
     if (it.cat === 2 && (it.code === 18 || it.code === 22 || it.code === 31) && !state.showSolid) setShowSolid(true);
