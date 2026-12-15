@@ -10,7 +10,9 @@ import {
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
 import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, shouldShowImitatorToggle, setObjectOffsetCorrection, isObjectOffsetCorrected, editorWysiwygShift, isWysiwygGridSnapItem, placementEditorPos } from '../js/items.js';
-import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
+import { addHistoryEntry, listHistory, pruneHistory, clearHistory, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT } from '../js/history.js';
+import { FILL_MAX_CELLS, normalizeFillRect, floodFillCells } from '../js/fill.js';
+import { ERASER_MODES, normalizeEraserMode, eraserModeForTool, eraserMatchesItem } from '../js/eraser.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
 import { shouldCommitTouchIntent, isFineTouchPlacement, touchLoupeWorldSize } from '../js/touch.js';
@@ -691,6 +693,7 @@ test('精细摆放：工具范围与触摸放大镜窗口', () => {
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: { kind: 'pipe' } }), false);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, panMode: true }), false);
   assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, selectionActive: true }), false);
+  assert.equal(isFineTouchPlacement({ mode: 'fine', tool: block, fillActive: true }), false);
   // 低/常用倍率窗口最多 5x5 格；高倍率时优先保持至少约 1.5 倍放大
   assert.equal(touchLoupeWorldSize({ scale: 0.125 }), 160);
   assert.equal(touchLoupeWorldSize({ scale: 0.5 }), 160);
@@ -932,6 +935,11 @@ test('保存历史在无 IndexedDB 环境优雅降级', async () => {
   assert.deepEqual(await listHistory(), []);
   assert.equal(await pruneHistory(5), 0);
   assert.equal(await clearHistory(), 0);
+});
+
+test('临时副本默认上限为 100', () => {
+  assert.equal(DEFAULT_HISTORY_LIMIT, 100);
+  assert.equal(MAX_HISTORY_LIMIT, 100);
 });
 
 test('PARAM-01 通道连接行格式、逐字段解析、朝上入口 y 偏移与重排顺序', () => {
@@ -1446,12 +1454,69 @@ test('代码显示关闭时体检消息不暴露物品/标记编号', () => {
   assert.equal(formatIssue({ key: 'check.noExit' }, 'en', { showCode: false }), 'Missing level exit');
 });
 
-test('底部状态栏模式优先级：平移 > 选区 > 删除 > 摆放', () => {
+test('底部状态栏模式优先级：平移 > 选区 > 删除 > 填充 > 摆放', () => {
   assert.deepEqual(statusModeState(), { key: 'place', selectionMode: null });
   assert.deepEqual(statusModeState({ deleteMode: true }), { key: 'delete', selectionMode: null });
   assert.deepEqual(statusModeState({ selectionActive: true, selectionMode: 'full', deleteMode: true }), { key: 'select', selectionMode: 'FULL' });
   assert.deepEqual(statusModeState({ panMode: true, selectionActive: true, deleteMode: true }), { key: 'pan', selectionMode: null });
   assert.deepEqual(statusModeState({ selectionActive: true, selectionMode: '' }), { key: 'select', selectionMode: 'ANY' });
+  assert.deepEqual(statusModeState({ fillMode: 'rect' }), { key: 'fillRect', selectionMode: null });
+  assert.deepEqual(statusModeState({ fillMode: 'bucket' }), { key: 'fillBucket', selectionMode: null });
+  assert.deepEqual(statusModeState({ fillMode: 'bucket', panMode: true }), { key: 'pan', selectionMode: null });
+});
+
+test('矩形填充与油漆桶：范围裁剪、4 邻域连通与超大区域保护', () => {
+  assert.equal(FILL_MAX_CELLS, 100000);
+  assert.deepEqual(normalizeFillRect(5, 4, 2, 1, 10, 8), { x1: 2, y1: 1, x2: 5, y2: 4, width: 4, height: 4 });
+  assert.deepEqual(normalizeFillRect(-3, -2, 99, 99, 10, 8), { x1: 0, y1: 0, x2: 9, y2: 7, width: 10, height: 8 });
+  assert.equal(normalizeFillRect(0, 0, 1, 1, 0, 8), null);
+
+  const rows = ['111', '101', '111'];
+  const get = (x, y) => Number(rows[y][x]);
+  let result = floodFillCells({ cols: 3, rows: 3, startX: 1, startY: 1, getCell: get });
+  assert.equal(result.truncated, false);
+  assert.deepEqual(result.cells, [[1, 1]]);
+  result = floodFillCells({ cols: 3, rows: 3, startX: 0, startY: 0, getCell: get });
+  assert.equal(result.truncated, false);
+  assert.equal(result.cells.length, 8);
+
+  // 只按上下左右 4 邻域连通，斜向同值格不相连
+  const diagonal = ['10', '01'];
+  result = floodFillCells({ cols: 2, rows: 2, startX: 0, startY: 0, getCell: (x, y) => Number(diagonal[y][x]) });
+  assert.deepEqual(result.cells, [[0, 0]]);
+  // 越界起点不填充
+  result = floodFillCells({ cols: 3, rows: 3, startX: 3, startY: 0, getCell: get });
+  assert.deepEqual(result.cells, []);
+  // 超过上限时取消并返回 truncated；刚好等于上限则保留
+  const zero = () => 0;
+  result = floodFillCells({ cols: 3, rows: 2, startX: 0, startY: 0, getCell: zero, maxCells: 4 });
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.cells, []);
+  result = floodFillCells({ cols: 3, rows: 2, startX: 0, startY: 0, getCell: zero, maxCells: 6 });
+  assert.equal(result.truncated, false);
+  assert.equal(result.cells.length, 6);
+});
+
+test('橡皮擦分类：默认跟随进入前的工具，按类别匹配物件', () => {
+  assert.deepEqual(ERASER_MODES, ['block', 'enemy', 'scenery', 'mark', 'bonus', 'pipe', 'all']);
+  assert.equal(normalizeEraserMode('unknown'), 'block');
+  assert.equal(eraserModeForTool({ kind: 'block', id: 1 }), 'block');
+  assert.equal(eraserModeForTool({ kind: 'object', cat: 0, code: 1 }), 'enemy');
+  assert.equal(eraserModeForTool({ kind: 'object', cat: 1, code: 42 }), 'scenery');
+  assert.equal(eraserModeForTool({ kind: 'object', cat: 2, code: 18 }), 'mark');
+  assert.equal(eraserModeForTool({ kind: 'object', cat: 3, code: 1 }), 'bonus');
+  assert.equal(eraserModeForTool({ kind: 'pipe' }), 'pipe');
+  assert.equal(eraserModeForTool(null), 'block');
+  assert.equal(eraserMatchesItem('all', { cat: 0, code: 1 }), true);
+  assert.equal(eraserMatchesItem('block', { cat: 0, code: 1 }), false);
+  assert.equal(eraserMatchesItem('enemy', { cat: 0, code: 1 }), true);
+  assert.equal(eraserMatchesItem('enemy', { cat: 1, code: 42 }), false);
+  assert.equal(eraserMatchesItem('scenery', { cat: 1, code: 42 }), true);
+  assert.equal(eraserMatchesItem('mark', { cat: 2, code: 18 }), true);
+  assert.equal(eraserMatchesItem('mark', { cat: 4, code: null }), false);
+  assert.equal(eraserMatchesItem('bonus', { cat: 3, code: 1 }), true);
+  assert.equal(eraserMatchesItem('pipe', { cat: 4, code: null }), true);
+  assert.equal(eraserMatchesItem('pipe', { cat: 2, code: 18 }), false);
 });
 
 test('Service Worker 图片缓存：缓存优先、仅处理本站图片、清理旧版本缓存', async () => {

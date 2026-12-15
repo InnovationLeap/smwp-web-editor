@@ -9,6 +9,10 @@ const DB_NAME = 'smwp-editor';
 const DB_VERSION = 1;
 const STORE = 'saveHistory';
 
+/** 临时副本默认保留份数与可配置上限。 */
+export const DEFAULT_HISTORY_LIMIT = 100;
+export const MAX_HISTORY_LIMIT = 100;
+
 function hasIDB() {
   return typeof indexedDB !== 'undefined';
 }
@@ -52,7 +56,7 @@ async function allEntries(db) {
 }
 
 /** 新增一份保存副本并裁剪到 limit；返回 { stored, count, pruned } */
-export async function addHistoryEntry({ name, format, bytes, limit = 5 }) {
+export async function addHistoryEntry({ name, format, bytes, limit = DEFAULT_HISTORY_LIMIT }) {
   if (!hasIDB()) return { stored: false, count: 0, pruned: 0, reason: 'no-indexeddb' };
   const max = Math.max(0, Math.trunc(Number(limit) || 0));
   if (max === 0) return { stored: false, count: 0, pruned: 0, reason: 'disabled' };
@@ -100,7 +104,7 @@ export async function listHistory(limit = 20, { withBytes = false } = {}) {
 }
 
 /** 把历史副本裁剪到 limit；返回删除数量 */
-export async function pruneHistory(limit = 5) {
+export async function pruneHistory(limit = DEFAULT_HISTORY_LIMIT) {
   if (!hasIDB()) return 0;
   const max = Math.max(0, Math.trunc(Number(limit) || 0));
   const db = await openDb();

@@ -15,7 +15,12 @@ import {
   extraFields, readExtra, writeExtra, isValidPlaceableObject, isValidObjectPlacement, shouldShowImitatorToggle, storageLimitGuideLines, setObjectOffsetCorrection,
 } from './items.js';
 import { t, tMobile, setLang, getLang, initLang, applyStatic } from './i18n.js';
-import { addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory } from './history.js';
+import {
+  addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory,
+  DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT,
+} from './history.js';
+import { FILL_MAX_CELLS, normalizeFillRect, floodFillCells } from './fill.js';
+import { ERASER_MODES, normalizeEraserMode, eraserModeForTool, eraserMatchesItem } from './eraser.js';
 import { placementConflict, canDeleteScenery, canDeleteMark, itemEditorCell } from './rules.js';
 import { saveCustomMusicPack, loadCustomMusicPack, clearCustomMusicPack, orderCustomMusicFiles, isAudioFileName } from './music.js';
 import { AUTOPAIR_GROUPS, autopairCheckFor, autopairChoiceValid, autopairPlan } from './autopair.js';
@@ -34,7 +39,27 @@ import { detectMobilePlatform } from './platform.js';
 import { statusModeState } from './status.js';
 import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, toggleRecentPin, recentEntryMatchesTool } from './recent.js';
 
++/* 旧版 index.html 被缓存时可能加载到新版 app.js：关键新节点缺失会导致后续事件绑定中断。
+ * 此时带时间戳强制重载一次，拿到与脚本匹配的页面；若仍缺失则继续执行（事件绑定均有空值保护）。 */
+(function refreshIfStaleMarkup() {
+  const required = ['btn-fill-rect', 'm-fill-rect', 'btn-fill-bucket', 'm-fill-bucket', 'eraser-menu', 'eraser-menu-backdrop', 'fill-badge'];
+  if (required.every((id) => document.getElementById(id))) return;
+  try {
+    const url = new URL(location.href);
+    if (url.searchParams.get('__smwp_refresh') === '1') return;
+    url.searchParams.set('__smwp_refresh', '1');
+    url.searchParams.set('_', String(Date.now()));
+    location.replace(url.toString());
+  } catch { /* ignore */ }
+})();
+
 const $ = (sel, root = document) => root.querySelector(sel);
+/** 静态按钮/输入框事件绑定；旧版 HTML 缺少新节点时跳过，避免一个空元素中断整个脚本。 */
+function bindDomHandler(selector, prop, handler) {
+  const el = $(selector);
+  if (el) el[prop] = handler;
+  return el;
+}
 const MANIFEST = window.SMWP_MANIFEST || { banks: {}, blockCells: {}, blockPages: [], names: {} };
 const BANK_ORIGIN = (bank) => {
   const info = MANIFEST.banks && MANIFEST.banks[bank];
@@ -77,16 +102,20 @@ const state = {
   originalIsOld: false,
   backupDone: false,
   compressSave: true,
-  historyLimit: 5,
+  historyLimit: DEFAULT_HISTORY_LIMIT,
   tool: { kind: 'block', id: 1 },
   toolBeforeEraser: null,
   eraserCell: null,
+  eraserMode: 'block',
+  fillMode: null,
+  fillDrag: null,
   selected: null,
   view: { x: 0, y: 0, scale: 1 },
   hover: { cx: -1, cy: -1 },
   hoverActive: false,
   infoPreview: null,
   showGrid: true,
+  levelFoldOpen: { weather: false, light: false },
   showIcons: true,
   showSolid: true,
   colorAssist: false,
@@ -270,7 +299,7 @@ function initRenderPrefs() {
     if (ws != null) state.placeWizardStep = normalizeWizardStep(ws);
     loadKeyBindings();
     const hl = localStorage.getItem(HISTORY_LIMIT_KEY);
-    if (hl != null && Number.isFinite(Number(hl))) state.historyLimit = Math.max(0, Math.min(50, Math.trunc(Number(hl))));
+    if (hl != null && Number.isFinite(Number(hl))) state.historyLimit = Math.max(0, Math.min(MAX_HISTORY_LIMIT, Math.trunc(Number(hl))));
   } catch { /* ignore */ }
   syncShowSolidUI();
   syncColorAssistUI();
@@ -299,7 +328,7 @@ function setCompressSave(on) {
 }
 
 async function setHistoryLimit(limit) {
-  const n = Math.max(0, Math.min(50, Math.trunc(Number(limit) || 0)));
+  const n = Math.max(0, Math.min(MAX_HISTORY_LIMIT, Math.trunc(Number(limit) || 0)));
   state.historyLimit = n;
   try { localStorage.setItem(HISTORY_LIMIT_KEY, String(n)); } catch { /* ignore */ }
   const input = $('#ed-history-limit');
@@ -385,6 +414,7 @@ function markToolSelected() {
   if (state.placeWizard) cancelPlaceWizard(false);
   if (state.regionDrag) cancelRegionDrag();
   if (state.selection.active) exitSelectionMode(false);
+  if (state.fillMode && state.tool && state.tool.kind !== 'block') setFillMode(null, { quiet: true });
   if (state.tool && state.tool.kind === 'block') state.lastBlockId = state.tool.id;
   if (state.tool && state.tool.kind === 'object' && state.tool.cat === 1 && state.tool.code === 42) {
     if (!state.toolVariant['1-42'] || !isValidImitatorBlock(state.toolVariant['1-42'].block)) {
@@ -392,6 +422,7 @@ function markToolSelected() {
     }
   }
   updateImitatorUI();
+  updateEraserButtons();
   syncAutopairUI();
   state.storageLimitHoverKey = '';
   recordRecentTool();
@@ -2119,8 +2150,6 @@ function updateDocumentTitle() {
 function updateDeleteModeUI() {
   const badge = $('#delete-badge');
   if (badge) badge.classList.toggle('hidden', !state.deleteMode);
-  const box = $('#ed-delete-mode');
-  if (box) box.checked = state.deleteMode;
   updateDocumentTitle();
   updateStatus();
   requestRender();
@@ -2129,8 +2158,10 @@ function updateDeleteModeUI() {
 function setDeleteMode(on) {
   state.deleteMode = !!on;
   if (state.deleteMode) {
+    closeEraserMenu();
     if (state.panMode) setPanMode(false, { quiet: true });
     if (state.selection.active) exitSelectionMode(false);
+    if (state.fillMode) setFillMode(null, { quiet: true });
     cancelPendingClick();
     cancelRegionDrag();
     if (state.pipeWizard) cancelPipeWizard(false);
@@ -2183,12 +2214,14 @@ function setPanMode(on, { quiet = false } = {}) {
   state.storageLimitHoverKey = '';
   try { localStorage.setItem(PAN_MODE_KEY, next ? '1' : '0'); } catch { /* ignore */ }
   if (next) {
+    closeEraserMenu();
     cancelPendingClick();
     state.lastPointerDown = null;
     cancelRegionDrag();
     if (state.placeWizard) cancelPlaceWizard(false);
     if (state.selection.active) exitSelectionMode(false);
     if (state.deleteMode) { state.deleteMode = false; updateDeleteModeUI(); }
+    if (state.fillMode) setFillMode(null, { quiet: true });
     if (state.accurate) endAccurateMove();
     state.eHeld = false;
     state.middleClick = null;
@@ -2202,6 +2235,90 @@ function setPanMode(on, { quiet = false } = {}) {
 
 function togglePanMode() {
   setPanMode(!state.panMode);
+}
+
+/* ---------- 矩形填充 / 油漆桶模式 ---------- */
+
+const FILL_BUTTONS = [
+  ['#btn-fill-rect', '#m-fill-rect', 'rect'],
+  ['#btn-fill-bucket', '#m-fill-bucket', 'bucket'],
+];
+
+function updateFillUI() {
+  const mode = state.fillMode === 'rect' || state.fillMode === 'bucket' ? state.fillMode : null;
+  for (const [topSel, mobileSel, key] of FILL_BUTTONS) {
+    for (const sel of [topSel, mobileSel]) {
+      const btn = $(sel);
+      if (!btn) continue;
+      const on = mode === key;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+  const badge = $('#fill-badge');
+  if (badge) {
+    const show = mode !== null;
+    badge.classList.toggle('hidden', !show);
+    if (show) badge.textContent = t(mode === 'rect' ? 'fill.badge.rect' : 'fill.badge.bucket');
+  }
+  syncAutopairUI();
+  updateStatus();
+  requestRender();
+}
+
+/** 进入填充模式前退出与摆放互斥的模式/未完成手势。 */
+function clearOtherModesForFill() {
+  closeEraserMenu();
+  cancelFillDrag();
+  if (state.panMode) setPanMode(false, { quiet: true });
+  if (state.selection.active) exitSelectionMode(false);
+  if (state.deleteMode) { state.deleteMode = false; updateDeleteModeUI(); }
+  cancelPendingClick();
+  cancelRegionDrag();
+  if (state.pipeWizard) cancelPipeWizard(false);
+  if (state.placeWizard) cancelPlaceWizard(false);
+  if (state.flameWizard) cancelFlameWizard(false);
+  if (state.accurate) endAccurateMove();
+  state.eHeld = false;
+  state.lastPointerDown = null;
+}
+
+/** 切换矩形填充 / 油漆桶；填充分方块工具使用，当前不是方块工具时自动切回上一次使用的方块。 */
+function setFillMode(mode, { quiet = false } = {}) {
+  const next = mode === 'rect' || mode === 'bucket' ? mode : null;
+  if (next === state.fillMode) { updateFillUI(); return; }
+  if (next) {
+    clearOtherModesForFill();
+    if (!state.tool || state.tool.kind !== 'block') {
+      const id = Number.isInteger(state.lastBlockId) && state.lastBlockId > 0 ? state.lastBlockId : 1;
+      state.lastBlockId = id;
+      state.tool = { kind: 'block', id };
+      state.pipeWizard = null;
+      state.accurate = null;
+      state.fillMode = next;
+      markToolSelected();
+      const blockTab = document.querySelector('#palette-tabs button[data-cat="block"]');
+      if (blockTab && !blockTab.classList.contains('active')) {
+        document.querySelectorAll('#palette-tabs button').forEach((b) => b.classList.toggle('active', b === blockTab));
+        renderPalette();
+      } else {
+        renderPaletteKeepScroll();
+      }
+    }
+  } else {
+    cancelFillDrag();
+  }
+  state.fillMode = next;
+  updateFillUI();
+  if (!quiet) {
+    if (next === 'rect') toast(t('toast.fillRectOn'));
+    else if (next === 'bucket') toast(t('toast.fillBucketOn'));
+    else toast(t('toast.fillOff'));
+  }
+}
+
+function toggleFillMode(mode) {
+  setFillMode(state.fillMode === mode ? null : mode);
 }
 
 /* ---------- 代码显示 ---------- */
@@ -2333,6 +2450,7 @@ function currentStatusMode() {
     selectionActive: state.selection.active,
     selectionMode: state.selection.mode,
     deleteMode: state.deleteMode,
+    fillMode: state.fillMode,
   });
   if (mode.key === 'select') return { key: mode.key, label: `${t('status.mode.select')} · ${mode.selectionMode}` };
   return { key: mode.key, label: t('status.mode.' + mode.key) };
@@ -2343,7 +2461,7 @@ function currentToolStatus() {
   const tool = state.tool;
   if (!tool) return { cat: '', name: '' };
   if (tool.kind === 'block') return { cat: t('tab.terrain'), name: blockDisplayName(tool.id) };
-  if (tool.kind === 'eraser') return { cat: '', name: t('btn.eraser') };
+  if (tool.kind === 'eraser') return { cat: '', name: t('eraser.option.' + normalizeEraserMode(state.eraserMode)) };
   if (tool.kind === 'pipe') return { cat: t('tab.mark'), name: t('recent.pipeName') };
   if (tool.kind === 'object') return { cat: catLabel(tool.cat), name: itemDisplayName(tool.cat, tool.code) };
   return { cat: '', name: '' };
@@ -2364,6 +2482,7 @@ function updateToolStatus() {
     getLang(), state.showCode ? '1' : '0',
     tool ? tool.kind : '',
     tool && tool.kind === 'object' ? `${tool.cat}:${tool.code}` : (tool && tool.id != null ? String(tool.id) : ''),
+    tool && tool.kind === 'eraser' ? normalizeEraserMode(state.eraserMode) : '',
     specs.map((s) => s.key).join(','), info.cat, info.name,
   ].join('|');
   if (sig !== statusToolSig) {
@@ -2700,6 +2819,9 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     clearTimeout(state.waterCommitTimer);
     state.waterSession = null;
     state.deleteMode = false;
+    state.fillMode = null;
+    state.fillDrag = null;
+    updateFillUI();
     state.toolReadyAt = 0;
     state.toolVariant = {};
     state.cpIndex = -1;
@@ -2765,6 +2887,9 @@ function newLevel() {
     clearTimeout(state.waterCommitTimer);
     state.waterSession = null;
     state.deleteMode = false;
+    state.fillMode = null;
+    state.fillDrag = null;
+    updateFillUI();
     state.toolReadyAt = 0;
     state.toolVariant = {};
     state.cpIndex = -1;
@@ -4384,6 +4509,9 @@ function applyLevelFromEditedText(level) {
   clearTimeout(state.waterCommitTimer);
   state.waterSession = null;
   state.deleteMode = false;
+  state.fillMode = null;
+  state.fillDrag = null;
+  updateFillUI();
   state.toolReadyAt = 0;
   state.toolVariant = {};
   state.cpIndex = -1;
@@ -4460,6 +4588,21 @@ function openLevelCodeDialog() {
     ],
   });
   try { modal.root.querySelector('.modal-card').classList.add('raw-level-card'); } catch { /* ignore */ }
+}
+
+/** 关卡面板中的可折叠小节（默认折叠；同一会话内记住展开状态）。 */
+function levelFoldSection(key, title) {
+  const details = document.createElement('details');
+  details.className = 'section fold-section';
+  details.open = !!state.levelFoldOpen[key];
+  const summary = document.createElement('summary');
+  summary.textContent = title;
+  details.appendChild(summary);
+  const body = document.createElement('div');
+  body.className = 'fold-body';
+  details.appendChild(body);
+  details.addEventListener('toggle', () => { state.levelFoldOpen[key] = details.open; });
+  return { details, body };
 }
 
 function buildLevelPane() {
@@ -4640,33 +4783,34 @@ function buildLevelPane() {
     autoFluidFields.appendChild(row);
   }
   fluid.appendChild(autoFluidFields);
+  if (autoFlagInput) {
+    const syncAutoFluidSection = () => { fluid.hidden = !autoFlagInput.checked; };
+    autoFlagInput.addEventListener('change', syncAutoFluidSection);
+    syncAutoFluidSection();
+  }
+  pane.appendChild(fluid);
+
+  const weatherFold = levelFoldSection('weather', t('level.weather'));
   for (const key of WEATHER) {
     const row = document.createElement('div');
     row.className = 'field';
     row.innerHTML = `<label>${t(`weather.${key}`)}</label>`;
     row.appendChild(rangeControl(lv.getSetting(key, 0), WEATHER_RANGES[key], (v) => setSettingValue(key, v)));
-    fluid.appendChild(row);
+    weatherFold.body.appendChild(row);
   }
-  if (autoFlagInput) {
-    const syncAutoFluidFields = () => { autoFluidFields.hidden = !autoFlagInput.checked; };
-    autoFlagInput.addEventListener('change', syncAutoFluidFields);
-    syncAutoFluidFields();
-  }
-  pane.appendChild(fluid);
+  pane.appendChild(weatherFold.details);
 
-  const lightSec = document.createElement('div');
-  lightSec.className = 'section';
-  lightSec.innerHTML = '<h3>' + t(state.showCode ? 'light.title' : 'light.titleNoCode') + '</h3>';
+  const lightFold = levelFoldSection('light', t(state.showCode ? 'light.title' : 'light.titleNoCode'));
   const lightHint = document.createElement('div');
   lightHint.className = 'readout';
   lightHint.textContent = tMobile(state.showCode ? 'light.hint' : 'light.hintNoCode');
-  lightSec.appendChild(lightHint);
+  lightFold.body.appendChild(lightHint);
   const lightStr = getLightString();
   const lightSummary = document.createElement('div');
   lightSummary.className = 'readout';
   lightSummary.id = 'light-summary';
   lightSummary.textContent = t(state.showCode ? 'light.summary' : 'light.summaryNoCode', { on: countLitBits(lightStr) });
-  lightSec.appendChild(lightSummary);
+  lightFold.body.appendChild(lightSummary);
   if (state.showCode) {
     const lightRaw = document.createElement('input');
     lightRaw.type = 'text';
@@ -4675,7 +4819,7 @@ function buildLevelPane() {
     lightRaw.id = 'light-object-string';
     lightRaw.value = lightStr;
     lightRaw.title = t('light.object');
-    lightSec.appendChild(lightRaw);
+    lightFold.body.appendChild(lightRaw);
   }
   for (const { bit, labelKey } of EXTRA_LIGHT_BITS) {
     const row = document.createElement('label');
@@ -4687,9 +4831,9 @@ function buildLevelPane() {
     box.onchange = () => toggleLightBit(bit);
     row.appendChild(box);
     row.appendChild(document.createTextNode(t(labelKey) + (state.showCode ? ' (' + bit + ')' : '')));
-    lightSec.appendChild(row);
+    lightFold.body.appendChild(row);
   }
-  pane.appendChild(lightSec);
+  pane.appendChild(lightFold.details);
 
   const codeSec = document.createElement('div');
   codeSec.className = 'section';
@@ -4851,17 +4995,6 @@ function buildEditorPane() {
   autoSolidRow.appendChild(autoSolidBox);
   autoSolidRow.appendChild(document.createTextNode(t('editor.autosolid')));
   display.appendChild(autoSolidRow);
-  const delModeRow = document.createElement('label');
-  delModeRow.className = 'chk';
-  delModeRow.title = tMobile('editor.deleteModeHint');
-  const delModeBox = document.createElement('input');
-  delModeBox.type = 'checkbox';
-  delModeBox.id = 'ed-delete-mode';
-  delModeBox.checked = state.deleteMode;
-  delModeBox.onchange = () => { requestToggleDeleteMode(); };
-  delModeRow.appendChild(delModeBox);
-  delModeRow.appendChild(document.createTextNode(t('editor.deleteMode')));
-  display.appendChild(delModeRow);
   const objOffsetRow = document.createElement('label');
   objOffsetRow.className = 'chk';
   objOffsetRow.title = t('editor.objOffsetHint');
@@ -4874,33 +5007,6 @@ function buildEditorPane() {
   objOffsetRow.appendChild(document.createTextNode(t('editor.objOffset')));
   display.appendChild(objOffsetRow);
   pane.appendChild(display);
-
-  if (isMobileTouchUi()) {
-    const touchSec = document.createElement('div');
-    touchSec.className = 'section';
-    touchSec.innerHTML = `<h3>${t('editor.touch')}</h3>`;
-    const touchHint = document.createElement('div');
-    touchHint.className = 'readout';
-    touchHint.style.marginBottom = '6px';
-    touchHint.textContent = t('editor.touchModeHint');
-    touchSec.appendChild(touchHint);
-    const touchRow = document.createElement('div');
-    touchRow.className = 'field';
-    touchRow.innerHTML = `<label>${t('editor.touchMode')}</label>`;
-    const touchSelect = document.createElement('select');
-    touchSelect.id = 'ed-touch-mode';
-    for (const [value, key] of [['slide', 'touch.mode.slide'], ['fine', 'touch.mode.fine']]) {
-      const opt = document.createElement('option');
-      opt.value = value;
-      opt.textContent = t(key);
-      touchSelect.appendChild(opt);
-    }
-    touchSelect.value = state.touchPlaceMode;
-    touchSelect.onchange = () => setTouchPlaceMode(touchSelect.value);
-    touchRow.appendChild(touchSelect);
-    touchSec.appendChild(touchRow);
-    pane.appendChild(touchSec);
-  }
 
   const panoSec = document.createElement('div');
   panoSec.className = 'section';
@@ -4949,7 +5055,7 @@ function buildEditorPane() {
   histInput.type = 'number';
   histInput.id = 'ed-history-limit';
   histInput.min = '0';
-  histInput.max = '50';
+  histInput.max = String(MAX_HISTORY_LIMIT);
   histInput.step = '1';
   histInput.value = String(state.historyLimit);
   histInput.title = t('history.limitHint');
@@ -6842,6 +6948,7 @@ function render() {
   drawItemDragPreview(lv);
   if (state.regionDrag) drawRegionDragPreview(lv);
   drawSelectionOverlay(lv);
+  drawFillDragPreview(lv);
   drawStorageLimitWarning(lv, viewW, viewH);
   renderTouchLoupe();
   updateScrollbars();
@@ -7483,13 +7590,13 @@ function handleRightClick(cx, cy) {
 }
 
 /** EDIT-06 超级删除：清空格内方块与所有物件（含同格 SOLID/SEALER；通道编号实时重排） */
-function deleteModeClear(cx, cy) {
+function deleteModeClear(cx, cy, label = null) {
   const lv = state.level;
   if (!lv) return;
   const list = itemsInCell(cx, cy);
   const oldCell = lv.cell(cx, cy);
   if (!list.length && oldCell === 0) return;
-  removeItemsAndSetCell(list, cx, cy, 0, t('cmd.deleteMode'));
+  removeItemsAndSetCell(list, cx, cy, 0, label || t('cmd.deleteMode'));
 }
 
 /** 镜头控制元件（标记 34）的终点坐标：extra = endX(4) + endY(4)，与起点同为存档坐标 */
@@ -7970,7 +8077,7 @@ function categoryColor(cat) {
 
 /* ---- EDIT-12 方块自动配对：常开（无开关/快捷键）、组合按钮行、预览/落点、8/68 特例 ---- */
 function currentAutopairCheck() {
-  if (state.selection.active || state.panMode) return null;
+  if (state.selection.active || state.panMode || state.fillMode) return null;
   if (!state.tool || state.tool.kind !== 'block') return null;
   return autopairCheckFor(state.tool.id);
 }
@@ -8456,6 +8563,7 @@ function resetSelectionState() {
 function enterSelectionMode() {
   const sel = state.selection;
   if (sel.active) return;
+  closeEraserMenu();
   if (state.panMode) setPanMode(false, { quiet: true });
   const category = selectionCatForTool();
   cancelPendingClick();
@@ -8464,6 +8572,7 @@ function enterSelectionMode() {
   if (state.placeWizard) cancelPlaceWizard(false);
   cancelFlameWizard(false);
   if (state.deleteMode) { state.deleteMode = false; updateDeleteModeUI(); }
+  if (state.fillMode) setFillMode(null, { quiet: true });
   if (state.accurate) endAccurateMove();
   state.eHeld = false;
   canvas.classList.remove('grab');
@@ -9178,6 +9287,27 @@ function drawSelectionOverlay(lv) {
   }
 }
 
+function drawFillDragPreview(lv) {
+  const drag = state.fillDrag;
+  if (!drag || !lv) return;
+  const rect = normalizeFillRect(drag.startCx, drag.startCy, drag.curCx, drag.curCy, lv.blockCols, lv.blockRows);
+  if (!rect) return;
+  const scale = state.view.scale;
+  const accent = canvasColors().accent;
+  const x = rect.x1 * CELL;
+  const y = rect.y1 * CELL;
+  const w = rect.width * CELL;
+  const h = rect.height * CELL;
+  ctx.save();
+  ctx.fillStyle = 'rgba(91,212,122,.14)';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.5 / scale;
+  ctx.setLineDash([5 / scale, 3 / scale]);
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  ctx.restore();
+}
+
 function loop(now) {
   const tNow = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
   if (state.accurate) updateAccurateHold(tNow);
@@ -9222,8 +9352,8 @@ function loop(now) {
 /* 交互                                                                 */
 /* ------------------------------------------------------------------ */
 
-function beginStroke() {
-  state.stroke = { kind: 'block', changes: new Map(), redo: new Map() };
+function beginStroke(label = 'cmd.paint') {
+  state.stroke = { kind: 'block', label, changes: new Map(), redo: new Map() };
 }
 
 function paintCell(cx, cy, id) {
@@ -9261,7 +9391,7 @@ function endStroke() {
       added.push(lv.addItem({ cat: 2, code: 18, x: sx, y: sy, extra: '', raw: '', dirty: true }));
     }
   }
-  pushCommand(t('cmd.paint'),
+  pushCommand(t(stroke.label || 'cmd.paint'),
     () => {
       for (const [k, v] of changes) { const [x, y] = k.split(',').map(Number); lv.setCell(x, y, v); }
       for (const it of added) { if (state.selected === it) state.selected = null; lv.removeItem(it); }
@@ -9275,6 +9405,111 @@ function endStroke() {
       if (added.length) buildItemPane();
     });
   afterMutation();
+}
+
+/* ---------- 方块填充交互 ---------- */
+
+function fillTargetBlockId() {
+  const tool = state.tool;
+  if (!tool || tool.kind !== 'block') return null;
+  const id = Number(tool.id);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+function cancelFillDrag() {
+  if (!state.fillDrag) return;
+  state.fillDrag = null;
+  requestRender();
+}
+
+function startFillRect(e, cx, cy) {
+  const lv = state.level;
+  if (!lv || state.fillMode !== 'rect' || fillTargetBlockId() == null) return;
+  if (!lv.isBlockInside(cx, cy)) { toast(t('toast.blockOutOfBounds'), true); return; }
+  cancelPendingClick();
+  state.lastPointerDown = null;
+  state.fillDrag = { pointerId: e.pointerId, startCx: cx, startCy: cy, curCx: cx, curCy: cy };
+  state.hover = { cx, cy };
+  state.hoverActive = true;
+  requestRender();
+}
+
+function updateFillRectDrag(cx, cy) {
+  const drag = state.fillDrag;
+  const lv = state.level;
+  if (!drag || !lv) return;
+  const maxCx = Math.max(0, lv.blockCols - 1);
+  const maxCy = Math.max(0, lv.blockRows - 1);
+  const nx = Math.min(maxCx, Math.max(0, cx));
+  const ny = Math.min(maxCy, Math.max(0, cy));
+  if (nx !== drag.curCx || ny !== drag.curCy) {
+    drag.curCx = nx;
+    drag.curCy = ny;
+    requestRender();
+  }
+}
+
+function applyBlockFillCells(cells, label) {
+  const lv = state.level;
+  const id = fillTargetBlockId();
+  if (!lv || id == null) return;
+  beginStroke(label);
+  let changed = false;
+  for (const [cx, cy] of cells) {
+    if (paintCell(cx, cy, id)) changed = true;
+  }
+  if (!changed) {
+    state.stroke = null;
+    requestRender();
+    toast(t('toast.fillNoChange'));
+    return;
+  }
+  endStroke();
+}
+
+function finishFillRectDrag(e) {
+  const drag = state.fillDrag;
+  if (!drag) return;
+  if (e && e.pointerId != null && drag.pointerId != null && e.pointerId !== drag.pointerId) return;
+  state.fillDrag = null;
+  const lv = state.level;
+  if (!lv || state.fillMode !== 'rect') return;
+  const rect = normalizeFillRect(drag.startCx, drag.startCy, drag.curCx, drag.curCy, lv.blockCols, lv.blockRows);
+  if (!rect) return;
+  if (rect.width * rect.height > FILL_MAX_CELLS) {
+    toast(t('toast.fillTooLarge', { max: FILL_MAX_CELLS }), true);
+    requestRender();
+    return;
+  }
+  const cells = [];
+  for (let y = rect.y1; y <= rect.y2; y++) {
+    for (let x = rect.x1; x <= rect.x2; x++) cells.push([x, y]);
+  }
+  applyBlockFillCells(cells, 'cmd.fillRect');
+  requestRender();
+}
+
+function applyBucketFill(cx, cy) {
+  const lv = state.level;
+  const id = fillTargetBlockId();
+  if (!lv || id == null || state.fillMode !== 'bucket') return;
+  cancelPendingClick();
+  state.lastPointerDown = null;
+  if (!lv.isBlockInside(cx, cy)) { toast(t('toast.blockOutOfBounds'), true); return; }
+  if (lv.cell(cx, cy) === id) { toast(t('toast.fillNoChange')); return; }
+  const result = floodFillCells({
+    cols: lv.blockCols,
+    rows: lv.blockRows,
+    startX: cx,
+    startY: cy,
+    getCell: (x, y) => lv.cell(x, y),
+    maxCells: FILL_MAX_CELLS,
+  });
+  if (result.truncated) {
+    toast(t('toast.fillTooLarge', { max: FILL_MAX_CELLS }), true);
+    return;
+  }
+  if (result.cells.length) applyBlockFillCells(result.cells, 'cmd.fillBucket');
 }
 
 function itemsInCell(cx, cy) {
@@ -9588,42 +9823,195 @@ function finishObjectDrag() {
   afterMutation();
 }
 
-function eraseAt(cx, cy) {
-  const lv = state.level;
-  const list = itemsInCell(cx, cy);
-  if (list.length) {
-    deleteItem(list[list.length - 1]);
-    return;
-  }
-  if (lv.cell(cx, cy) !== 0) {
-    const old = lv.cell(cx, cy);
-    lv.setCell(cx, cy, 0);
-    pushCommand(t('cmd.erase'),
-      () => { lv.setCell(cx, cy, old); afterMutation(); },
-      () => { lv.setCell(cx, cy, 0); afterMutation(); });
-    afterMutation();
-  }
+function eraserOptionLabel(mode) {
+  const key = 'eraser.option.' + normalizeEraserMode(mode);
+  const label = t(key);
+  return label === key ? normalizeEraserMode(mode) : label;
 }
 
-function updateEraserButtons() {
-  const active = state.tool && state.tool.kind === 'eraser';
-  document.querySelectorAll('.eraser-btn').forEach((btn) => btn.classList.toggle('active', active));
+function isEraserMenuOpen() {
+  const menu = $('#eraser-menu');
+  return !!(menu && !menu.classList.contains('hidden'));
 }
 
-function toggleEraser() {
-  if (state.pipeWizard) cancelPipeWizard(false);
-  if (state.tool && state.tool.kind === 'eraser') {
-    state.tool = state.toolBeforeEraser || { kind: 'block', id: 1 };
-    state.toolBeforeEraser = null;
-    updateStatus();
+function syncEraserMenuExpanded() {
+  const open = isEraserMenuOpen();
+  document.querySelectorAll('.eraser-btn').forEach((btn) => btn.setAttribute('aria-expanded', open ? 'true' : 'false'));
+}
+
+function visibleEraserButton() {
+  for (const sel of ['#btn-eraser', '#m-eraser']) {
+    const btn = $(sel);
+    if (btn && btn.getClientRects().length) return btn;
+  }
+  return $('#btn-eraser') || $('#m-eraser');
+}
+
+let eraserMenuAnchorBtn = null;
+
+function buildEraserMenu() {
+  const menu = $('#eraser-menu');
+  if (!menu) return;
+  menu.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'eraser-menu-head';
+  head.textContent = t('eraser.menuTitle');
+  menu.appendChild(head);
+  for (const mode of ERASER_MODES) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'eraser-menu-item' + (state.eraserMode === mode ? ' active' : '');
+    item.dataset.eraserMode = mode;
+    item.setAttribute('role', 'menuitemradio');
+    item.setAttribute('aria-checked', state.eraserMode === mode ? 'true' : 'false');
+    item.textContent = eraserOptionLabel(mode);
+    if (mode === 'all') item.title = t('eraser.option.allHint');
+    item.onclick = () => setEraserMode(mode);
+    menu.appendChild(item);
+  }
+  const sep = document.createElement('div');
+  sep.className = 'eraser-menu-sep';
+  sep.setAttribute('role', 'separator');
+  menu.appendChild(sep);
+  const exit = document.createElement('button');
+  exit.type = 'button';
+  exit.className = 'eraser-menu-item eraser-menu-exit';
+  exit.textContent = t('eraser.exit');
+  exit.onclick = () => exitEraser();
+  menu.appendChild(exit);
+}
+
+function openEraserMenu(anchor) {
+  const menu = $('#eraser-menu');
+  if (!menu) return;
+  eraserMenuAnchorBtn = anchor || visibleEraserButton();
+  buildEraserMenu();
+  const backdrop = $('#eraser-menu-backdrop');
+  if (backdrop) backdrop.classList.remove('hidden');
+  menu.classList.remove('hidden');
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  const menuRect = menu.getBoundingClientRect();
+  const rect = eraserMenuAnchorBtn && eraserMenuAnchorBtn.getBoundingClientRect
+    ? eraserMenuAnchorBtn.getBoundingClientRect()
+    : { left: 8, top: 8, bottom: 8, width: 0, height: 0 };
+  const inStageTools = !!(eraserMenuAnchorBtn && eraserMenuAnchorBtn.closest && eraserMenuAnchorBtn.closest('#stage-tools'));
+  let left;
+  let top;
+  if (inStageTools) {
+    left = rect.left - menuRect.width - 8;
+    top = rect.top + rect.height / 2 - menuRect.height / 2;
   } else {
-    state.toolBeforeEraser = state.tool;
-    state.tool = { kind: 'eraser' };
-    updateStatus(t('toast.pickEraser'));
+    left = rect.left;
+    top = rect.bottom + 6;
   }
+  left = Math.max(8, Math.min(left, window.innerWidth - menuRect.width - 8));
+  top = Math.max(8, Math.min(top, window.innerHeight - menuRect.height - 8));
+  menu.style.left = Math.round(left) + 'px';
+  menu.style.top = Math.round(top) + 'px';
+  syncEraserMenuExpanded();
+  const current = menu.querySelector('.eraser-menu-item.active') || menu.querySelector('.eraser-menu-item');
+  if (current && typeof current.focus === 'function') {
+    try { current.focus({ preventScroll: true }); } catch { /* ignore */ }
+  }
+}
+
+function closeEraserMenu() {
+  const menu = $('#eraser-menu');
+  const backdrop = $('#eraser-menu-backdrop');
+  if (backdrop) backdrop.classList.add('hidden');
+  if (!menu || menu.classList.contains('hidden')) return;
+  const hadFocus = menu.contains(document.activeElement);
+  menu.classList.add('hidden');
+  menu.innerHTML = '';
+  eraserMenuAnchorBtn = null;
+  syncEraserMenuExpanded();
+  if (hadFocus) {
+    const anchor = visibleEraserButton();
+    if (anchor) { try { anchor.focus({ preventScroll: true }); } catch { /* ignore */ } }
+  }
+}
+
+function setEraserMode(mode) {
+  const next = normalizeEraserMode(mode);
+  const changed = next !== state.eraserMode;
+  state.eraserMode = next;
+  closeEraserMenu();
+  updateEraserButtons();
+  updateStatus();
+  requestRender();
+  if (changed) toast(t('toast.eraserSwitched', { mode: eraserOptionLabel(next) }));
+}
+
+function exitEraser() {
+  closeEraserMenu();
+  const prev = state.toolBeforeEraser;
+  state.tool = prev && prev.kind !== 'eraser' ? prev : { kind: 'block', id: 1 };
+  state.toolBeforeEraser = null;
   markToolSelected();
   updateEraserButtons();
   renderPalette();
+  updateStatus();
+  requestRender();
+  toast(t('toast.eraserOff'));
+}
+
+function eraseAt(cx, cy) {
+  const lv = state.level;
+  if (!lv) return;
+  const mode = normalizeEraserMode(state.eraserMode);
+  if (mode === 'all') {
+    deleteModeClear(cx, cy, t('cmd.eraserAll'));
+    return;
+  }
+  if (mode === 'block') {
+    const list = itemsInCell(cx, cy);
+    const linked = list.filter((it) => it.cat === 2 && (it.code === 18 || it.code === 22));
+    if (lv.cell(cx, cy) === 0 && !linked.length) return;
+    removeItemsAndSetCell(linked, cx, cy, 0, t('cmd.erase'));
+    return;
+  }
+  const targets = itemsInCell(cx, cy).filter((it) => eraserMatchesItem(mode, it));
+  if (!targets.length) return;
+  removeItemsAndSetCell(targets, cx, cy, lv.cell(cx, cy), t('cmd.delete'));
+}
+
+function updateEraserButtons() {
+  const active = !!(state.tool && state.tool.kind === 'eraser');
+  if (!active && isEraserMenuOpen()) closeEraserMenu();
+  const mode = active ? normalizeEraserMode(state.eraserMode) : 'block';
+  const option = active ? eraserOptionLabel(mode) : '';
+  document.querySelectorAll('.eraser-btn').forEach((btn) => {
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.setAttribute('aria-expanded', isEraserMenuOpen() ? 'true' : 'false');
+    if (active) {
+      btn.title = t('btn.eraserModeTitle', { mode: option });
+      btn.setAttribute('aria-label', `${t('btn.eraser')} · ${option}`);
+    } else {
+      btn.title = t('btn.eraserHint');
+      btn.setAttribute('aria-label', t('btn.eraser'));
+    }
+  });
+}
+
+function toggleEraser(anchor) {
+  if (state.pipeWizard) cancelPipeWizard(false);
+  if (state.tool && state.tool.kind === 'eraser') {
+    if (isEraserMenuOpen()) closeEraserMenu();
+    else openEraserMenu(anchor || visibleEraserButton());
+    return;
+  }
+  closeEraserMenu();
+  if (state.deleteMode) { state.deleteMode = false; updateDeleteModeUI(); }
+  state.toolBeforeEraser = state.tool;
+  state.eraserMode = eraserModeForTool(state.tool);
+  state.tool = { kind: 'eraser' };
+  markToolSelected();
+  updateEraserButtons();
+  renderPalette();
+  toast(t('toast.eraserOn', { mode: eraserOptionLabel(state.eraserMode) }));
+  updateStatus();
   requestRender();
 }
 
@@ -10015,6 +10403,7 @@ function isFineTouchModeActive() {
     tool: state.tool,
     panMode: state.panMode,
     selectionActive: state.selection.active,
+    fillActive: !!state.fillMode,
   });
 }
 
@@ -10037,8 +10426,6 @@ function updateTouchPlaceModeUI() {
     btn.title = title;
     btn.setAttribute('aria-label', title);
   }
-  const select = $('#ed-touch-mode');
-  if (select) select.value = state.touchPlaceMode;
 }
 
 function setTouchPlaceMode(mode, { quiet = false, persist = true } = {}) {
@@ -10227,6 +10614,7 @@ function onCanvasPointerDown(e) {
       cancelRegionDrag();
       finishObjectDrag();
       finishAutopairDrag();
+      cancelFillDrag();
       clearFineTouch();
       state.touchIntent = null;
       state.lastPointerDown = null;
@@ -10309,6 +10697,8 @@ function onCanvasPointerDown(e) {
     if (state.eHeld && beginItemDrag(e, cx, cy)) return;
     const readyNow = (typeof performance !== 'undefined' ? performance.now() : Date.now());
     if (state.toolReadyAt && readyNow < state.toolReadyAt) return;
+    if (state.tool.kind === 'block' && state.fillMode === 'rect') { startFillRect(e, cx, cy); return; }
+    if (state.tool.kind === 'block' && state.fillMode === 'bucket') { applyBucketFill(cx, cy); return; }
     if (state.tool.kind === 'block') {
       const apCheck = currentAutopairCheck();
       if (apCheck && state.autopairChoice > 0) {
@@ -10508,6 +10898,10 @@ canvas.addEventListener('pointermove', (e) => {
     }
     return;
   }
+  if (state.fillDrag) {
+    if (e.pointerId === state.fillDrag.pointerId) updateFillRectDrag(cx, cy);
+    return;
+  }
   if (state.suppressClick) return;
   if (state.pendingClick) {
     if (cx !== state.pendingClick.cx || cy !== state.pendingClick.cy) flushPendingClick();
@@ -10569,6 +10963,7 @@ function endPointer(e) {
   state.suppressClick = false;
   finishObjectDrag();
   finishAutopairDrag();
+  finishFillRectDrag(e);
   endStroke();
   if (middleClick) performMiddleClickAction();
 }
@@ -10635,6 +11030,7 @@ canvas.addEventListener('pointercancel', (e) => {
   if (e && e.pointerType === 'touch') cancelFineTouchGesture();
   if (e && e.pointerType === 'touch' && state.touchIntent && state.touchIntent.pointerId === e.pointerId) state.touchIntent = null;
   cancelRegionDrag();
+  cancelFillDrag();
   cancelPendingClick();
   endPointer(e);
 });
@@ -10676,6 +11072,7 @@ canvas.addEventListener('dblclick', (e) => {
   if (!state.level) return;
   if (state.panMode) return;
   if (state.selection.active) return;
+  if (state.fillMode) return;
   const world = screenToWorld(e.clientX, e.clientY);
   const { cx, cy } = cellAt(world.x, world.y);
   const list = itemsInCell(cx, cy);
@@ -10688,59 +11085,64 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 /* 顶栏 / 拖放 / 快捷键                                                  */
 /* ------------------------------------------------------------------ */
 
-$('#btn-open').onclick = () => { requestOpenLevel(); };
-$('#file-input').onchange = async (e) => {
+bindDomHandler('#btn-open', 'onclick', () => { requestOpenLevel(); });
+bindDomHandler('#file-input', 'onchange', async (e) => {
   const file = e.target.files && e.target.files[0];
   if (file && await confirmDiscard(t('action.open'))) loadFromFile(file);
   e.target.value = '';
-};
-$('#btn-new').onclick = () => { requestNewLevel(); };
-$('#btn-save').onclick = () => saveCurrent();
-$('#btn-save-plain').onclick = () => saveLevel('smwlx');
-$('#btn-json').onclick = exportJson;
-$('#btn-panorama').onclick = () => exportPanorama($('#btn-panorama'));
-$('#btn-undo').onclick = undo;
-$('#btn-redo').onclick = redo;
-$('#btn-fit').onclick = fitView;
-$('#chk-icons').onchange = (e) => { state.showIcons = e.target.checked; requestRender(); };
-$('#chk-solid').onchange = (e) => setShowSolid(e.target.checked);
-$('#btn-select').onclick = toggleSelectionMode;
-$('#btn-pan-mode').onclick = togglePanMode;
-$('#m-pan-mode').onclick = togglePanMode;
-$('#m-place-mode').onclick = toggleTouchPlaceMode;
-$('#btn-imitator').onclick = toggleImitatorMode;
-$('#m-imitator').onclick = toggleImitatorMode;
-$('#imitator-block-input').onchange = (e) => setImitatorBlock(e.target.value);
-$('#sel-copy').onclick = () => copySelection();
-$('#sel-paste').onclick = () => pasteClipboard(1, 1);
-$('#sel-mode').onclick = () => cycleSelectionModeType();
-$('#sel-exit').onclick = () => exitSelectionMode();
-$('#btn-eraser').onclick = toggleEraser;
-$('#m-eraser').onclick = toggleEraser;
-$('#btn-palette').onclick = () => toggleSidebar('left');
-$('#btn-props').onclick = () => toggleSidebar('right');
-$('#btn-about').onclick = openAboutDialog;
-$('#pin-left').onclick = () => toggleSidebarPin('left');
-$('#pin-right').onclick = () => toggleSidebarPin('right');
+});
+bindDomHandler('#btn-new', 'onclick', () => { requestNewLevel(); });
+bindDomHandler('#btn-save', 'onclick', () => saveCurrent());
+bindDomHandler('#btn-save-plain', 'onclick', () => saveLevel('smwlx'));
+bindDomHandler('#btn-json', 'onclick', exportJson);
+bindDomHandler('#btn-panorama', 'onclick', () => exportPanorama($('#btn-panorama')));
+bindDomHandler('#btn-undo', 'onclick', undo);
+bindDomHandler('#btn-redo', 'onclick', redo);
+bindDomHandler('#btn-fit', 'onclick', fitView);
+bindDomHandler('#chk-icons', 'onchange', (e) => { state.showIcons = e.target.checked; requestRender(); });
+bindDomHandler('#chk-solid', 'onchange', (e) => setShowSolid(e.target.checked));
+bindDomHandler('#btn-select', 'onclick', toggleSelectionMode);
+bindDomHandler('#btn-pan-mode', 'onclick', togglePanMode);
+bindDomHandler('#m-pan-mode', 'onclick', togglePanMode);
+bindDomHandler('#m-place-mode', 'onclick', toggleTouchPlaceMode);
+bindDomHandler('#btn-imitator', 'onclick', toggleImitatorMode);
+bindDomHandler('#m-imitator', 'onclick', toggleImitatorMode);
+bindDomHandler('#imitator-block-input', 'onchange', (e) => setImitatorBlock(e.target.value));
+bindDomHandler('#sel-copy', 'onclick', () => copySelection());
+bindDomHandler('#sel-paste', 'onclick', () => pasteClipboard(1, 1));
+bindDomHandler('#sel-mode', 'onclick', () => cycleSelectionModeType());
+bindDomHandler('#sel-exit', 'onclick', () => exitSelectionMode());
+bindDomHandler('#btn-eraser', 'onclick', (e) => toggleEraser(e.currentTarget));
+bindDomHandler('#m-eraser', 'onclick', (e) => toggleEraser(e.currentTarget));
+bindDomHandler('#eraser-menu-backdrop', 'onclick', () => closeEraserMenu());
+bindDomHandler('#btn-fill-rect', 'onclick', () => toggleFillMode('rect'));
+bindDomHandler('#m-fill-rect', 'onclick', () => toggleFillMode('rect'));
+bindDomHandler('#btn-fill-bucket', 'onclick', () => toggleFillMode('bucket'));
+bindDomHandler('#m-fill-bucket', 'onclick', () => toggleFillMode('bucket'));
+bindDomHandler('#btn-palette', 'onclick', () => toggleSidebar('left'));
+bindDomHandler('#btn-props', 'onclick', () => toggleSidebar('right'));
+bindDomHandler('#btn-about', 'onclick', openAboutDialog);
+bindDomHandler('#pin-left', 'onclick', () => toggleSidebarPin('left'));
+bindDomHandler('#pin-right', 'onclick', () => toggleSidebarPin('right'));
 window.addEventListener('pointermove', handleSidebarPointerMove, { passive: true });
 document.documentElement.addEventListener('mouseleave', () => {
   sidebarPointer = null;
   if (sidebarWasMobile) return;
   for (const side of ['left', 'right']) if (!isSidebarPinned(side)) scheduleSidebarHide(side);
 });
-$('#backdrop').onclick = closeDrawers;
-$('#info-preview-close').onclick = () => hideInfoPreview();
+bindDomHandler('#backdrop', 'onclick', closeDrawers);
+bindDomHandler('#info-preview-close', 'onclick', () => hideInfoPreview());
 document.addEventListener('pointerdown', (e) => {
   if (!state.infoPreview) return;
   const t = e.target;
   if (t && t.closest && t.closest('#info-preview')) return;
   hideInfoPreview();
 }, true);
-$('#m-undo').onclick = undo;
-$('#m-redo').onclick = redo;
-$('#m-fit').onclick = fitView;
-$('#m-zoom-in').onclick = () => zoomBy(1.25);
-$('#m-zoom-out').onclick = () => zoomBy(0.8);
+bindDomHandler('#m-undo', 'onclick', undo);
+bindDomHandler('#m-redo', 'onclick', redo);
+bindDomHandler('#m-fit', 'onclick', fitView);
+bindDomHandler('#m-zoom-in', 'onclick', () => zoomBy(1.25));
+bindDomHandler('#m-zoom-out', 'onclick', () => zoomBy(0.8));
 
 function zoomBy(factor) {
   const rect = canvas.getBoundingClientRect();
@@ -11009,11 +11411,14 @@ function initSidebarPrefs() {
 }
 
 function onLangChange() {
+  closeEraserMenu();
   updateDocumentTitle();
   updateSelectionUI();
   updateDeleteModeUI();
   updateImitatorUI();
   updateGridUI();
+  updateFillUI();
+  updateEraserButtons();
   updatePanModeUI();
   updateTouchPlaceModeUI();
   updateThemeButton();
@@ -11038,7 +11443,8 @@ document.querySelectorAll('#palette-tabs button').forEach((b) => {
     renderPalette();
   };
 });
-$('#palette').addEventListener('wheel', (e) => {
+const paletteEl = $('#palette');
+if (paletteEl) paletteEl.addEventListener('wheel', (e) => {
   if (state.placeWizard) {
     adjustPlaceWizardWheel(e.deltaY < 0 ? 1 : -1);
     e.preventDefault();
@@ -11087,6 +11493,7 @@ stage.addEventListener('drop', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && isEraserMenuOpen()) { e.preventDefault(); closeEraserMenu(); return; }
   // 移动端移除键盘快捷键功能（软键盘/外接键盘均不触发编辑器快捷键）
   if (isMobileTouchUi()) return;
   if (state.keyCapture) { handleKeyCapture(e); return; }
@@ -11263,6 +11670,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'Space') { state.spaceDown = true; canvas.classList.add('pan'); }
   if (e.key === 'Escape') {
+    if (state.fillDrag) { cancelFillDrag(); return; }
+    if (state.fillMode) { setFillMode(null); return; }
     if (state.regionDrag) { cancelRegionDrag(); return; }
     if (state.flameWizard) { cancelFlameWizard(); return; }
     if (state.pipeWizard) { cancelPipeWizard(); return; }
@@ -11317,6 +11726,8 @@ window.addEventListener('blur', () => {
   hideInfoPreview();
   if (state.accurate) endAccurateMove();
   cancelRegionDrag();
+  cancelFillDrag();
+  closeEraserMenu();
   if (state.scrollKeys) state.scrollKeys.clear();
   if (state.waterSession) finishWaterSession();
   state.waterKeys.clear();
@@ -11345,6 +11756,7 @@ window.addEventListener('beforeunload', (e) => {
 
 let paletteResizeTimer = 0;
 window.addEventListener('resize', () => {
+  closeEraserMenu();
   requestRender();
   const nowMobile = isMobileLayout();
   if (nowMobile !== sidebarWasMobile) {
@@ -11424,6 +11836,7 @@ updateDocumentTitle();
 updateSelectionUI();
 updateDeleteModeUI();
 updateImitatorUI();
+updateFillUI();
 updateThemeButton();
 buildLevelPane();
 buildEditorPane();

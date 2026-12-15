@@ -29,8 +29,9 @@ export function isFineTouchPlacement({
   tool,
   panMode = false,
   selectionActive = false,
+  fillActive = false,
 } = {}) {
-  if (mode !== 'fine' || panMode || selectionActive || !tool) return false;
+  if (mode !== 'fine' || panMode || selectionActive || fillActive || !tool) return false;
   if (tool.kind === 'block' || tool.kind === 'eraser') return true;
   return tool.kind === 'object';
 }

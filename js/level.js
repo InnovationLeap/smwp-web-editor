@@ -362,9 +362,9 @@ export class Level {
     while (row.length <= cx) row.push(0);
     row[cx] = id | 0;
     this.gridDirty.add(cy);
-    this.gridWidth = Math.max(this.gridWidth, ...this.grid.map((r) => r.length));
+    // 每次逐格写入都扫描全部行会在大面积填充时退化成 O(格数 × 行数)；行只会变长，取当前行即可。
+    this.gridWidth = Math.max(this.gridWidth, row.length);
     this.gridHeight = this.grid.length;
-    if (!this.gridWidth) this.gridWidth = row.length;
     this.dirty = true;
     return true;
   }
