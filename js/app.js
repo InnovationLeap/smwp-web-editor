@@ -14,7 +14,7 @@ import {
   paletteSlots, paletteBlockSlots, paletteIconScale, iconFor, itemName, codeLabel, toEditor, toStored,
   extraFields, readExtra, writeExtra, isValidPlaceableObject, setObjectOffsetCorrection,
 } from './items.js';
-import { t, setLang, getLang, initLang, applyStatic } from './i18n.js';
+import { t, tMobile, setLang, getLang, initLang, applyStatic } from './i18n.js';
 import { addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory } from './history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark, itemEditorCell } from './rules.js';
 import { saveCustomMusicPack, loadCustomMusicPack, clearCustomMusicPack, orderCustomMusicFiles, isAudioFileName } from './music.js';
@@ -25,6 +25,7 @@ import {
   reservedReason, normalizeBindings, listBindingConflicts,
 } from './keyconfig.js';
 import { shouldCommitTouchIntent } from './touch.js';
+import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue } from './stepwizard.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const MANIFEST = window.SMWP_MANIFEST || { banks: {}, blockCells: {}, blockPages: [], names: {} };
@@ -121,6 +122,7 @@ const state = {
   undo: [],
   redo: [],
   stroke: null,
+  objectDrag: null,
   panning: null,
   spaceDown: false,
   panMode: false,
@@ -137,6 +139,7 @@ const state = {
   pipeWizard: null,
   regionDrag: null,
   flameWizard: null,
+  placeWizard: null,
   scenePreview: null,
   fluidPlace: { type: 0, target: 0, velocity: 1 },
   bgmAudio: null,
@@ -337,6 +340,7 @@ function markToolSelected() {
   if (state.panMode) setPanMode(false, { quiet: true });
   state.toolReadyAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 260;
   state.flameWizard = null;
+  if (state.placeWizard) cancelPlaceWizard(false);
   if (state.selection.active) exitSelectionMode(false);
   if (state.tool && state.tool.kind === 'block') state.lastBlockId = state.tool.id;
   if (state.tool && state.tool.kind === 'object' && state.tool.cat === 1 && state.tool.code === 42) {
@@ -649,8 +653,11 @@ function openJumpHeightDialog() {
   if (!lv) { toast(t('toast.noLevel'), true); return; }
   const selected = state.selected && state.selected.cat === 0 && state.selected.code === 35 ? state.selected : null;
   const toolActive = state.tool && state.tool.kind === 'object' && state.tool.cat === 0 && state.tool.code === 35;
-  if (!selected && !toolActive) { toast(t('jump.selectFirst'), true); return; }
-  const cur = selected
+  const wizard = state.placeWizard && state.placeWizard.code === 35 ? state.placeWizard : null;
+  if (!selected && !toolActive && !wizard) { toast(t('jump.selectFirst'), true); return; }
+  const cur = wizard
+    ? wizard.jumph
+    : selected
     ? (Number((selected.extra || '').slice(0, 3)) || 96)
     : (state.toolVariant['0-35'] && state.toolVariant['0-35'].jumph !== undefined ? state.toolVariant['0-35'].jumph : 96);
   const body = document.createElement('div');
@@ -684,7 +691,10 @@ function openJumpHeightDialog() {
       onClick: () => {
         const v = Number(input.value);
         if (!Number.isInteger(v) || v < 1 || v > 999) { warning.textContent = t('toast.jumpHeightRange'); warning.hidden = false; return false; }
-        if (selected) {
+        if (wizard) {
+          wizard.jumph = v;
+          finishPlaceWizard();
+        } else if (selected) {
           const oldExtra = selected.extra || '';
           const nextExtra = writeExtra(0, 35, { jumph: v }, oldExtra);
           if (nextExtra !== oldExtra) {
@@ -1019,7 +1029,7 @@ function handleFlameLeftClick(cx, cy) {
     const conflict = placementConflict(lv.items, 0, 49, cx, cy);
     if (conflict) { toast(t(conflict), true); return; }
     state.flameWizard = { cx, cy, dir: 3 };
-    toast(t('flame.stepDir'));
+    toast(tMobile('flame.stepDir'));
     requestRender();
     return;
   }
@@ -1063,6 +1073,562 @@ function drawFlameWizardPreview(lv) {
     drawFlamePillars(cxCell, cyCell, dir, 0.9);
   } else {
     drawFlamePillars(cxCell, cyCell, dir, 0.45);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 分步放置：探照灯 20 / 跳乌龟 35 / 金飞龟 39                          */
+/* GM82 的分步流程作为参考；Web 另外提供悬浮参数面板，触屏也能设定全部参数。 */
+/* ------------------------------------------------------------------ */
+
+function isStepToolCode(code) {
+  return code === 20 || code === 35 || code === 39;
+}
+
+function stepWizardHintKey(w) {
+  if (!w) return '';
+  if (w.code === 20) {
+    if (w.stage === 'radius') return 'spot.stepRadius';
+    if (w.stage === 'speed') return 'spot.stepSpeed';
+    if (w.stage === 'petalRadius') return 'spot.stepPetalRadius';
+    return 'spot.stepPetalSpeed';
+  }
+  if (w.code === 39) return w.stage === 'radius' ? 'goldfly.stepRadius' : 'goldfly.stepCount';
+  if (w.code === 35) return 'jump.stepHeight';
+  return '';
+}
+
+function stepWizardHintParams(w) {
+  if (!w) return {};
+  if (w.code === 20) {
+    if (w.stage === 'speed') return { speed: w.speed };
+    if (w.stage === 'petalSpeed') return { speed: w.radiusSpeed };
+    return {};
+  }
+  if (w.code === 39) return { count: w.count };
+  if (w.code === 35) return { height: w.jumph };
+  return {};
+}
+
+function stepWizardHint(w) {
+  const key = stepWizardHintKey(w);
+  return key ? tMobile(key, stepWizardHintParams(w)) : '';
+}
+
+function persistPlaceWizardDefaults(w) {
+  if (!w) return;
+  if (w.code === 20) {
+    state.toolVariant['0-20'] = {
+      ...(state.toolVariant['0-20'] || {}),
+      isPetal: w.isPetal ? 1 : 0,
+      radarSpeed: w.speed,
+      maxRadius: w.maxRadius,
+      radiusSpeed: w.radiusSpeed,
+    };
+  } else if (w.code === 35) {
+    state.toolVariant['0-35'] = { ...(state.toolVariant['0-35'] || {}), jumph: w.jumph };
+  }
+}
+
+function nowMs() {
+  return (typeof performance !== 'undefined' ? performance.now() : Date.now());
+}
+
+function placeWizardAnimated(w) {
+  if (!w) return false;
+  if (w.code === 20) return w.stage === 'speed' || w.stage === 'petalSpeed';
+  if (w.code === 39) return w.stage === 'count';
+  return false;
+}
+
+/** 分步放置时把物件中心移到面板未覆盖的区域，方便观察轨道/运动预览。 */
+function panWizardIntoFreeArea() {
+  const w = state.placeWizard;
+  if (!w) return;
+  const panel = $('#wizard-panel');
+  const stageRect = stage.getBoundingClientRect();
+  const canvasRect = canvas.getBoundingClientRect();
+  if (!stageRect || stageRect.width < 40 || stageRect.height < 40) return;
+  const panelRect = panel && !panel.classList.contains('hidden') ? panel.getBoundingClientRect() : null;
+  const width = canvasRect.width || stageRect.width;
+  const height = canvasRect.height || stageRect.height;
+  let targetX = canvasRect.left + width * 0.5;
+  let targetY = canvasRect.top + height * 0.4;
+  if (panelRect) {
+    const freeAbove = panelRect.top - canvasRect.top;
+    const freeLeft = panelRect.left - canvasRect.left;
+    if (freeAbove >= height * 0.32) {
+      targetX = canvasRect.left + width * 0.5;
+      targetY = canvasRect.top + freeAbove * 0.5;
+    } else if (freeLeft >= width * 0.32) {
+      targetX = canvasRect.left + freeLeft * 0.5;
+      targetY = canvasRect.top + height * 0.35;
+    } else {
+      targetX = canvasRect.left + width * 0.28;
+      targetY = canvasRect.top + height * 0.25;
+    }
+  }
+  targetX = Math.max(canvasRect.left + 24, Math.min(canvasRect.left + width - 24, targetX));
+  targetY = Math.max(canvasRect.top + 24, Math.min(canvasRect.top + height - 24, targetY));
+  const worldX = w.cx * CELL + CELL / 2;
+  const worldY = w.cy * CELL + CELL / 2;
+  const scale = state.view.scale;
+  state.view.x = worldX - (targetX - canvasRect.left) / scale;
+  state.view.y = worldY - (targetY - canvasRect.top) / scale;
+  updateZoomLabel();
+  requestRender();
+}
+
+
+function cancelPlaceWizard(showToast = true) {
+  const w = state.placeWizard;
+  if (!w) return false;
+  state.placeWizard = null;
+  if (showToast) {
+    const key = w.code === 20 ? 'spot.cancelled' : w.code === 39 ? 'goldfly.cancelled' : 'jump.cancelled';
+    toast(t(key));
+  }
+  renderPlaceWizardPanel();
+  requestRender();
+  return true;
+}
+
+function startPlaceWizard(code, cx, cy) {
+  const lv = state.level;
+  if (!lv) return false;
+  if (code === 35 && cy === 0) {
+    toast(t('toast.jumpturtleTopRow'), true);
+    return false;
+  }
+  const conflict = placementConflict(lv.items, 0, code, cx, cy);
+  if (conflict) {
+    toast(t(conflict), true);
+    return false;
+  }
+  if (code === 20) {
+    const store = state.toolVariant['0-20'] || {};
+    const v = readExtra(0, 20, buildToolExtra(0, 20));
+    const isPetal = !!v.isPetal;
+    state.placeWizard = {
+      cat: 0, code: 20, cx, cy, stage: 'radius', isPetal,
+      radius: clampStepValue(v.radius, 0, 999),
+      angle: clampStepValue(v.startAngle, 0, 359),
+      speed: clampStepValue(store.radarSpeed !== undefined ? store.radarSpeed : (v.radarSpeed || 1), 1, 360),
+      maxRadius: clampStepValue(store.maxRadius !== undefined ? store.maxRadius : (v.maxRadius || 200), 0, 999),
+      radiusSpeed: clampStepValue(store.radiusSpeed !== undefined ? store.radiusSpeed : (isPetal ? v.radiusSpeed : 1), -99, 99),
+    };
+  } else if (code === 39) {
+    const v = readExtra(0, 39, buildToolExtra(0, 39));
+    state.placeWizard = {
+      cat: 0, code: 39, cx, cy, stage: 'radius',
+      radius: clampStepValue(v.radius, 0, 999),
+      angle: clampStepValue(v.startAngle, 0, 359),
+      count: 1,
+      rotation: clampStepValue(v.rotation, 0, 1),
+    };
+  } else if (code === 35) {
+    const v = readExtra(0, 35, buildToolExtra(0, 35));
+    state.placeWizard = {
+      cat: 0, code: 35, cx, cy, stage: 'height',
+      jumph: clampStepValue(v.jumph > 0 ? v.jumph : 96, 1, 999),
+    };
+  } else {
+    return false;
+  }
+  renderPlaceWizardPanel();
+  panWizardIntoFreeArea();
+  requestRender();
+  return true;
+}
+
+function finishPlaceWizard() {
+  const w = state.placeWizard;
+  if (!w) return false;
+  let extra = '';
+  if (w.code === 20) {
+    extra = writeExtra(0, 20, {
+      radius: w.radius,
+      startAngle: w.angle,
+      radarSpeed: w.speed,
+      isPetal: w.isPetal ? 1 : 0,
+      maxRadius: w.maxRadius,
+      radiusSpeed: w.radiusSpeed,
+    }, '');
+  } else if (w.code === 39) {
+    extra = writeExtra(0, 39, {
+      radius: w.radius,
+      startAngle: w.angle,
+      count: w.count,
+      rotation: w.rotation,
+    }, '');
+  } else if (w.code === 35) {
+    extra = writeExtra(0, 35, { jumph: w.jumph }, '');
+  }
+  persistPlaceWizardDefaults(w);
+  state.placeWizard = null;
+  renderPlaceWizardPanel();
+  const item = placeObject(0, w.code, w.cx, w.cy, { extra });
+  if (item) {
+    if (w.code === 20) {
+      toast(t('spot.placed', { radius: w.radius, angle: w.angle, speed: w.speed }));
+    } else if (w.code === 39) {
+      toast(t('goldfly.placed', { radius: w.radius, angle: w.angle, count: w.count }));
+    } else {
+      toast(t('jump.placed', { height: w.jumph }));
+    }
+  }
+  requestRender();
+  return !!item;
+}
+
+function handleStepToolLeftClick(code, cx, cy) {
+  const lv = state.level;
+  if (!lv) return;
+  const w = state.placeWizard;
+  if (!w || w.code !== code) {
+    startPlaceWizard(code, cx, cy);
+    return;
+  }
+  const sameCell = cx === w.cx && cy === w.cy;
+  if (w.code === 20) {
+    if (w.stage === 'radius') {
+      if (sameCell) { toast(t('wizard.otherCell')); return; }
+      const o = orbitFromCells(w.cx, w.cy, cx, cy);
+      w.radius = o.radius;
+      w.angle = o.angle;
+      w.stage = 'speed';
+      w.animStart = nowMs();
+    } else if (w.stage === 'speed') {
+      if (w.isPetal) {
+        w.stage = 'petalRadius';
+      } else {
+        finishPlaceWizard();
+      }
+    } else if (w.stage === 'petalRadius') {
+      const o = orbitFromCells(w.cx, w.cy, cx, cy);
+      w.maxRadius = o.radius;
+      w.stage = 'petalSpeed';
+      w.animStart = nowMs();
+    } else if (w.stage === 'petalSpeed') {
+      finishPlaceWizard();
+    }
+  } else if (w.code === 39) {
+    if (w.stage === 'radius') {
+      if (sameCell) { toast(t('wizard.otherCell')); return; }
+      const o = orbitFromCells(w.cx, w.cy, cx, cy);
+      w.radius = o.radius;
+      w.angle = o.angle;
+      w.stage = 'count';
+      w.animStart = nowMs();
+    } else {
+      finishPlaceWizard();
+    }
+  } else if (w.code === 35) {
+    const height = jumpHeightFromCells(w.cy, cy);
+    if (height === null) {
+      toast(t('jump.stepHeight', { height: w.jumph }));
+      return;
+    }
+    w.jumph = height;
+    finishPlaceWizard();
+  }
+  renderPlaceWizardPanel();
+  requestRender();
+}
+
+function adjustPlaceWizardWheel(dir) {
+  const w = state.placeWizard;
+  if (!w) return false;
+  if (w.code === 20 && w.stage === 'speed') {
+    w.speed = wrapSpinSpeed(w.speed, dir);
+  } else if (w.code === 20 && w.stage === 'petalSpeed') {
+    w.radiusSpeed = clampStepValue(w.radiusSpeed + dir, -99, 99);
+  } else if (w.code === 39 && w.stage === 'count') {
+    w.count = clampStepValue(w.count + dir, 1, 360);
+  } else {
+    return false;
+  }
+  renderPlaceWizardPanel();
+  requestRender();
+  return true;
+}
+
+function addWizardCheck(root, label, checked, onChange) {
+  const row = document.createElement('label');
+  row.className = 'wizard-check';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = !!checked;
+  box.onchange = () => onChange(box.checked);
+  row.appendChild(box);
+  row.appendChild(document.createTextNode(label));
+  root.appendChild(row);
+}
+
+function renderPlaceWizardPanel() {
+  const el = $('#wizard-panel');
+  if (!el) return;
+  const w = state.placeWizard;
+  if (!w) {
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    return;
+  }
+  el.classList.remove('hidden');
+  el.innerHTML = '';
+  const label = itemDisplayName(0, w.code) || codeLabel(0, w.code);
+  el.setAttribute('aria-label', t('wizard.title', { label }));
+
+  const head = document.createElement('div');
+  head.className = 'wizard-head';
+  const title = document.createElement('strong');
+  title.textContent = t('wizard.title', { label });
+  head.appendChild(title);
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'wizard-close';
+  close.textContent = '×';
+  close.title = t('ui.cancel');
+  close.setAttribute('aria-label', t('ui.cancel'));
+  close.onclick = () => cancelPlaceWizard();
+  head.appendChild(close);
+  el.appendChild(head);
+
+  const hint = document.createElement('div');
+  hint.className = 'wizard-hint';
+  hint.textContent = stepWizardHint(w);
+  el.appendChild(hint);
+
+  const refreshHint = () => { hint.textContent = stepWizardHint(w); };
+
+  if (w.code === 20) {
+    addWizardCheck(el, t('spot.petal'), w.isPetal, (checked) => {
+      w.isPetal = checked;
+      if (!checked && (w.stage === 'petalRadius' || w.stage === 'petalSpeed')) w.stage = 'speed';
+      if (checked && w.maxRadius < 1) w.maxRadius = 200;
+      if (checked && !w.radiusSpeed) w.radiusSpeed = 1;
+      renderPlaceWizardPanel();
+      requestRender();
+    });
+  } else if (w.code === 39) {
+    addWizardCheck(el, t('wizard.clockwise'), !!w.rotation, (checked) => {
+      w.rotation = checked ? 1 : 0;
+      refreshHint();
+      requestRender();
+    });
+  }
+
+  const fields = [];
+  if (w.code === 20) {
+    fields.push(
+      { labelKey: 'xf.radius', min: 0, max: 999, get: () => w.radius, set: (v) => { w.radius = v; } },
+      { labelKey: 'xf.startAngle', min: 0, max: 359, get: () => w.angle, set: (v) => { w.angle = v; } },
+      { labelKey: 'xf.radarSpeed', min: 1, max: 360, get: () => w.speed, set: (v) => { w.speed = v; } },
+    );
+    if (w.isPetal) {
+      fields.push(
+        { labelKey: 'xf.maxRadius', min: 0, max: 999, get: () => w.maxRadius, set: (v) => { w.maxRadius = v; } },
+        { labelKey: 'xf.radiusSpeed', min: -99, max: 99, get: () => w.radiusSpeed, set: (v) => { w.radiusSpeed = v; } },
+      );
+    }
+  } else if (w.code === 39) {
+    fields.push(
+      { labelKey: 'xf.radius', min: 0, max: 999, get: () => w.radius, set: (v) => { w.radius = v; } },
+      { labelKey: 'xf.startAngle', min: 0, max: 359, get: () => w.angle, set: (v) => { w.angle = v; } },
+      { labelKey: 'xf.count', min: 1, max: 360, get: () => w.count, set: (v) => { w.count = v; } },
+    );
+  } else if (w.code === 35) {
+    fields.push({ labelKey: 'xf.jumph', min: 1, max: 999, get: () => w.jumph, set: (v) => { w.jumph = v; } });
+  }
+
+  for (const f of fields) {
+    const row = document.createElement('div');
+    row.className = 'wizard-row';
+    const headRow = document.createElement('div');
+    headRow.className = 'wizard-row-head';
+    const labelEl = document.createElement('span');
+    labelEl.textContent = t(f.labelKey);
+    headRow.appendChild(labelEl);
+    const num = document.createElement('input');
+    num.type = 'number';
+    num.className = 'wizard-number';
+    num.min = String(f.min);
+    num.max = String(f.max);
+    num.step = '1';
+    num.value = String(f.get());
+    num.setAttribute('aria-label', t(f.labelKey));
+    headRow.appendChild(num);
+    row.appendChild(headRow);
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.min = String(f.min);
+    range.max = String(f.max);
+    range.step = '1';
+    range.value = String(f.get());
+    range.setAttribute('aria-label', t(f.labelKey));
+    row.appendChild(range);
+    range.addEventListener('input', () => {
+      const v = clampStepValue(range.value, f.min, f.max);
+      f.set(v);
+      num.value = String(v);
+      refreshHint();
+      requestRender();
+    });
+    num.addEventListener('input', () => {
+      if (num.value === '' || !Number.isFinite(Number(num.value))) return;
+      const v = clampStepValue(num.value, f.min, f.max);
+      f.set(v);
+      range.value = String(v);
+      refreshHint();
+      requestRender();
+    });
+    num.addEventListener('change', () => {
+      const v = clampStepValue(num.value, f.min, f.max);
+      f.set(v);
+      num.value = String(v);
+      range.value = String(v);
+      refreshHint();
+      requestRender();
+    });
+    el.appendChild(row);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'wizard-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = t('ui.cancel');
+  cancel.onclick = () => cancelPlaceWizard();
+  actions.appendChild(cancel);
+  const done = document.createElement('button');
+  done.type = 'button';
+  done.className = 'primary';
+  done.textContent = t('wizard.finish');
+  done.onclick = () => finishPlaceWizard();
+  actions.appendChild(done);
+  el.appendChild(actions);
+}
+
+function drawWizardLabel(text, x, y) {
+  const scale = state.view.scale;
+  ctx.save();
+  ctx.font = `bold ${11 / scale}px ${UI_FONT}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
+  ctx.lineWidth = Math.max(3, 11 * 0.34) / scale;
+  ctx.strokeStyle = PROP_TEXT_OUTLINE;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = PROP_TEXT_FILL;
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function drawPlaceWizardPreview(lv) {
+  const w = state.placeWizard;
+  if (!w) return;
+  const scale = state.view.scale;
+  const ex = w.cx * CELL;
+  const ey = w.cy * CELL;
+  const ccx = ex + 16;
+  const ccy = ey + 16;
+  const pseudo = { cat: 0, code: w.code, x: 0, y: 0, extra: '' };
+  const drawCenter = () => {
+    if (!drawObjectIcon(pseudo, ex, ey, 0.95)) drawPlaceholder(pseudo, ex, ey, 0.95);
+  };
+  const drawCircle = (radius, color, dash = false) => {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5 / scale;
+    if (dash) ctx.setLineDash([6 / scale, 4 / scale]);
+    ctx.beginPath();
+    ctx.arc(ccx, ccy, Math.max(0, radius), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  };
+  const drawLine = (tx, ty, color) => {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5 / scale;
+    ctx.beginPath();
+    ctx.moveTo(ccx, ccy);
+    ctx.lineTo(tx, ty);
+    ctx.stroke();
+    ctx.restore();
+  };
+  const hoverValid = state.hover && state.hover.cx >= 0 && state.hover.cy >= 0;
+  const hover = hoverValid ? orbitFromCells(w.cx, w.cy, state.hover.cx, state.hover.cy) : null;
+  const hoverX = hoverValid ? state.hover.cx * CELL + 16 : ccx;
+  const hoverY = hoverValid ? state.hover.cy * CELL + 16 : ccy;
+  const animSec = w.animStart ? Math.max(0, (nowMs() - w.animStart) / 1000) : 0;
+
+  if (w.code === 20) {
+    drawCenter();
+    if (w.stage === 'radius' && hover && !(state.hover.cx === w.cx && state.hover.cy === w.cy)) {
+      drawLine(hoverX, hoverY, 'rgba(255,200,100,.85)');
+      drawCircle(hover.radius, 'rgba(255,240,160,.85)');
+      const a = (hover.angle * Math.PI) / 180;
+      drawPanoSprite('s_roto', 0, ccx + hover.radius * Math.cos(a), ccy - hover.radius * Math.sin(a));
+      drawWizardLabel(t('wizard.orbit', { radius: hover.radius, angle: hover.angle }), ex + 2, ey + 46);
+    } else if (w.stage === 'petalRadius' && hover) {
+      drawCircle(w.radius, 'rgba(255,240,160,.85)');
+      drawLine(hoverX, hoverY, 'rgba(255,140,60,.9)');
+      drawCircle(hover.radius, 'rgba(255,140,60,.85)', true);
+      drawWizardLabel(t('wizard.orbit', { radius: hover.radius, angle: hover.angle }), ex + 2, ey + 46);
+    } else {
+      drawCircle(w.radius, 'rgba(255,240,160,.85)');
+      if (w.isPetal) drawCircle(w.maxRadius, 'rgba(255,140,60,.75)', true);
+      const spinDeg = (w.stage === 'speed' || w.stage === 'petalSpeed') ? animSec * 60 * w.speed : 0;
+      const a = (((w.angle + spinDeg) % 360) * Math.PI) / 180;
+      drawPanoSprite('s_roto', 0, ccx + w.radius * Math.cos(a), ccy - w.radius * Math.sin(a));
+      drawWizardLabel(w.isPetal
+        ? t('spot.petalLabel', { radius: w.radius, speed: w.radiusSpeed })
+        : t('spot.trackLabel', { radius: w.radius, speed: w.speed }), ex + 2, ey + 46);
+    }
+  } else if (w.code === 39) {
+    drawCenter();
+    const radius = w.stage === 'radius' && hover && !(state.hover.cx === w.cx && state.hover.cy === w.cy) ? hover.radius : w.radius;
+    const angle = w.stage === 'radius' && hover && !(state.hover.cx === w.cx && state.hover.cy === w.cy) ? hover.angle : w.angle;
+    if (w.stage === 'radius' && hover) drawLine(hoverX, hoverY, 'rgba(255,220,120,.85)');
+    drawCircle(radius, 'rgba(255,220,120,.8)');
+    if (w.stage === 'radius') {
+      const a = (angle * Math.PI) / 180;
+      drawPanoSprite('s_troopagoldfly', 1, ccx + radius * Math.cos(a), ccy - radius * Math.sin(a));
+      drawWizardLabel(t('wizard.orbit', { radius, angle }), ex + 2, ey + 46);
+    } else {
+      const count = Math.max(1, Math.min(60, w.count));
+      const dirSign = w.rotation ? -1 : 1;
+      const start = (angle * Math.PI) / 180 + dirSign * animSec * (Math.PI / 3);
+      for (let i = 0; i < count; i++) {
+        const a = start + (Math.PI * 2 * i) / Math.max(1, w.count);
+        drawPanoSprite('s_troopagoldfly', 1, ccx + radius * Math.cos(a), ccy - radius * Math.sin(a));
+      }
+      drawWizardLabel(t('goldfly.trackLabel', { count: w.count, radius }), ex + 2, ey + 46);
+    }
+  } else if (w.code === 35) {
+    drawCenter();
+    let jumph = w.jumph;
+    if (hoverValid) {
+      const h = jumpHeightFromCells(w.cy, state.hover.cy);
+      if (h !== null) jumph = h;
+    }
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,.85)';
+    ctx.lineWidth = 2 / scale;
+    ctx.setLineDash([5 / scale, 3 / scale]);
+    ctx.beginPath();
+    ctx.moveTo(ex + 16, ey);
+    ctx.lineTo(ex + 16, ey - jumph);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(255,255,255,.45)';
+    ctx.beginPath();
+    ctx.ellipse(ex + 16, ey - jumph, 10, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    drawPanoSprite('s_enemiesbank', 34, ex + 16, ey - jumph + 32, { alpha: 0.5 });
+    drawWizardLabel(String(jumph), ex + 20, ey - jumph - 8);
   }
 }
 
@@ -1147,7 +1713,7 @@ function toggleImitatorMode() {
     state.tool = { kind: 'object', cat: 1, code: 42 };
     state.toolVariant['1-42'] = { ...(state.toolVariant['1-42'] || {}), block: b };
     markToolSelected();
-    toast(t('imitator.on', { id: b }));
+    toast(tMobile('imitator.on', { id: b }));
   }
   renderPalette();
   updateImitatorUI();
@@ -1249,10 +1815,11 @@ function setDeleteMode(on) {
     cancelPendingClick();
     cancelRegionDrag();
     if (state.pipeWizard) cancelPipeWizard(false);
+    if (state.placeWizard) cancelPlaceWizard(false);
     if (state.accurate) endAccurateMove();
   }
   updateDeleteModeUI();
-  toast(t(state.deleteMode ? 'deleteMode.on' : 'deleteMode.off'));
+  toast(tMobile(state.deleteMode ? 'deleteMode.on' : 'deleteMode.off'));
 }
 
 async function requestToggleDeleteMode() {
@@ -1261,7 +1828,7 @@ async function requestToggleDeleteMode() {
     if (ok) setDeleteMode(false);
     else updateDeleteModeUI();
   } else {
-    const ok = await confirmModal(t('deleteMode.confirmOn'), {});
+    const ok = await confirmModal(tMobile('deleteMode.confirmOn'), {});
     if (ok) setDeleteMode(true);
     else updateDeleteModeUI();
   }
@@ -1276,7 +1843,7 @@ function updatePanModeUI() {
     if (!btn) continue;
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    btn.title = t(on ? 'btn.panHintOn' : 'btn.panHint');
+    btn.title = tMobile(on ? 'btn.panHintOn' : 'btn.panHint');
   }
   const badge = $('#pan-badge');
   if (badge) badge.classList.toggle('hidden', !on);
@@ -1299,6 +1866,7 @@ function setPanMode(on, { quiet = false } = {}) {
     cancelPendingClick();
     state.lastPointerDown = null;
     cancelRegionDrag();
+    if (state.placeWizard) cancelPlaceWizard(false);
     if (state.selection.active) exitSelectionMode(false);
     if (state.deleteMode) { state.deleteMode = false; updateDeleteModeUI(); }
     if (state.accurate) endAccurateMove();
@@ -1309,7 +1877,7 @@ function setPanMode(on, { quiet = false } = {}) {
     canvas.classList.remove('grab');
   }
   updatePanModeUI();
-  if (!quiet) toast(t(next ? 'pan.on' : 'pan.off'));
+  if (!quiet) toast(tMobile(next ? 'pan.on' : 'pan.off'));
 }
 
 function togglePanMode() {
@@ -1655,6 +2223,9 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     state.accurate = null;
     state.regionDrag = null;
     state.flameWizard = null;
+    state.placeWizard = null;
+    state.objectDrag = null;
+    renderPlaceWizardPanel();
     state.scenePreview = null;
     state.itemDrag = null;
     state.eHeld = false;
@@ -1717,6 +2288,9 @@ function newLevel() {
     state.accurate = null;
     state.regionDrag = null;
     state.flameWizard = null;
+    state.placeWizard = null;
+    state.objectDrag = null;
+    renderPlaceWizardPanel();
     state.scenePreview = null;
     state.itemDrag = null;
     state.eHeld = false;
@@ -2648,7 +3222,7 @@ function renderPalette() {
     const avail = (palette.clientWidth || 290) - 16 - gap * 11;
     const cellSize = Math.max(16, Math.floor(avail / 12));
     palette.style.setProperty('--block-cell', `${cellSize}px`);
-    $('#palette-info').textContent = t('palette.blockHint');
+    $('#palette-info').textContent = tMobile('palette.blockHint');
     const slots = paletteBlockSlots(MANIFEST.blockPages);
     for (const slot of slots) {
       if (slot && slot.kind === 'separator') {
@@ -2676,12 +3250,14 @@ function renderPalette() {
         cell.style.backgroundPosition = `${-info.x * scale}px ${-info.y * scale}px`;
         cell.style.imageRendering = 'pixelated';
       } else {
-        cell.innerHTML = `<span class="empty">${id}</span>`;
+        cell.innerHTML = `<span class="empty">${state.showCode ? id : ''}</span>`;
       }
-      const tag = document.createElement('span');
-      tag.className = 'tag';
-      tag.textContent = String(id);
-      cell.appendChild(tag);
+      if (state.showCode) {
+        const tag = document.createElement('span');
+        tag.className = 'tag';
+        tag.textContent = String(id);
+        cell.appendChild(tag);
+      }
       cell.title = blockDisplayName(id);
       cell.onclick = () => {
         state.tool = { kind: 'block', id };
@@ -2708,8 +3284,8 @@ function renderPalette() {
   const cat = Number(catKey);
   // Web 版物品分类不再分页：全部分类内物品显示在同一页，原分页之间用分隔线隔开。
   let paletteHint;
-  if (cat === 2) paletteHint = t(state.tool.kind === 'pipe' ? 'palette.pipeHint' : 'palette.markHint');
-  else paletteHint = t('palette.objHint', { cat: catLabel(cat) });
+  if (cat === 2) paletteHint = tMobile(state.tool.kind === 'pipe' ? 'palette.pipeHint' : 'palette.markHint');
+  else paletteHint = tMobile('palette.objHint', { cat: catLabel(cat) });
   $('#palette-info').textContent = paletteHint;
 
   const lightStr = getLightString();
@@ -2735,10 +3311,12 @@ function renderPalette() {
       cell.className = 'cell' + (state.tool.kind === 'pipe' ? ' active' : '');
       cell.title = t('pipe.toolHint');
       applyPipePaletteIcon(cell, cellSize);
-      const tag = document.createElement('span');
-      tag.className = 'tag';
-      tag.textContent = '4';
-      cell.appendChild(tag);
+      if (state.showCode) {
+        const tag = document.createElement('span');
+        tag.className = 'tag';
+        tag.textContent = '4';
+        cell.appendChild(tag);
+      }
       cell.onclick = selectPipeTool;
       palette.appendChild(cell);
       continue;
@@ -2792,20 +3370,22 @@ function renderPalette() {
           }
         }
       } else {
-        cell.innerHTML = `<span class="empty">${code}</span>`;
+        cell.innerHTML = `<span class="empty">${state.showCode ? code : ''}</span>`;
       }
     }
-    const tag = document.createElement('span');
-    tag.className = 'tag';
-    tag.textContent = String(code);
-    cell.appendChild(tag);
+    if (state.showCode) {
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = String(code);
+      cell.appendChild(tag);
+    }
     const lightBit = lightBitForItem(cat, code);
     if (lightBit) {
       const on = lightStr.charAt(lightBit - 1) === '1';
       const bulb = document.createElement('span');
       bulb.className = 'light-bulb' + (on ? ' on' : '');
       bulb.dataset.bit = String(lightBit);
-      bulb.title = t('light.bulbTitle', { bit: lightBit, state: on ? t('light.on') : t('light.off') });
+      bulb.title = tMobile('light.bulbTitle', { bit: lightBit, state: on ? t('light.on') : t('light.off') });
       bulb.setAttribute('role', 'button');
       bulb.onclick = (e) => { e.preventDefault(); e.stopPropagation(); toggleLightBit(lightBit); };
       bulb.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); toggleLightBit(lightBit); };
@@ -3098,7 +3678,7 @@ function buildLevelPane() {
   lightSec.innerHTML = '<h3>' + t('light.title') + '</h3>';
   const lightHint = document.createElement('div');
   lightHint.className = 'readout';
-  lightHint.textContent = t('light.hint');
+  lightHint.textContent = tMobile('light.hint');
   lightSec.appendChild(lightHint);
   const lightStr = getLightString();
   const lightSummary = document.createElement('div');
@@ -3268,7 +3848,7 @@ function buildEditorPane() {
   display.appendChild(autopairRow);
   const delModeRow = document.createElement('label');
   delModeRow.className = 'chk';
-  delModeRow.title = t('editor.deleteModeHint');
+  delModeRow.title = tMobile('editor.deleteModeHint');
   const delModeBox = document.createElement('input');
   delModeBox.type = 'checkbox';
   delModeBox.id = 'ed-delete-mode';
@@ -4503,7 +5083,7 @@ async function openBgmPicker() {
       customCtrl.appendChild(pageRow);
       customCtrl.appendChild(dirInput);
       customCtrl.appendChild(filesInput);
-      state.bgmIdleText = t('bgm.customHint');
+      state.bgmIdleText = tMobile('bgm.customHint');
       const start = customPage * CUSTOM_PAGE_SIZE;
       for (let i = start; i < Math.min(tracks.length, start + CUSTOM_PAGE_SIZE); i++) {
         const id = customStart + i;
@@ -4672,7 +5252,7 @@ function buildItemPane() {
   pane.innerHTML = '';
   const item = state.selected;
   if (!item) {
-    pane.innerHTML = `<p class="readout">${t('item.hint')}</p>`;
+    pane.innerHTML = `<p class="readout">${tMobile('item.hint')}</p>`;
     return;
   }
   if (!item._ancestor) item._ancestor = {};
@@ -5187,6 +5767,7 @@ function render() {
   if (!state.selection.active) drawHover(lv);
   if (state.tool && state.tool.kind === 'pipe') drawPipeWizardPreview(lv);
   drawFlameWizardPreview(lv);
+  drawPlaceWizardPreview(lv);
   drawItemDragPreview(lv);
   if (state.regionDrag) drawRegionDragPreview(lv);
   drawSelectionOverlay(lv);
@@ -5691,7 +6272,7 @@ function handlePipeLeftClick(cx, cy) {
       return;
     }
     state.pipeWizard = { stage: 1, x: cx * CELL, y: cy * CELL, dirIn: 0, exitX: 0, exitY: 0, dirOut: 0 };
-    toast(t('pipe.stepDirIn'));
+    toast(tMobile('pipe.stepDirIn'));
     requestRender();
     return;
   }
@@ -5706,7 +6287,7 @@ function handlePipeLeftClick(cx, cy) {
     wiz.exitX = cx * CELL;
     wiz.exitY = cy * CELL;
     wiz.stage = 3;
-    toast(t('pipe.stepDirOut'));
+    toast(tMobile('pipe.stepDirOut'));
     requestRender();
     return;
   }
@@ -5757,6 +6338,7 @@ function handleRightClick(cx, cy) {
   if (state.deleteMode) { deleteModeClear(cx, cy); return; }
   if (state.pipeWizard) { cancelPipeWizard(); return; }
   if (state.flameWizard) { cancelFlameWizard(); return; }
+  if (state.placeWizard) { cancelPlaceWizard(); return; }
   if (state.accurate) endAccurateMove();
   const tool = state.tool;
   if (!tool || tool.kind === 'eraser') { eraseAt(cx, cy); return; }
@@ -6453,6 +7035,7 @@ function drawAutopairHover(lv, cx, cy) {
 function drawHover(lv) {
   const { cx, cy } = state.hover;
   if (state.panMode || cx < 0 || cy < 0 || !state.tool) return;
+  if (state.placeWizard) return;
   const colors = canvasColors();
   const scale = state.view.scale;
   if (state.tool.kind === 'pipe') return;
@@ -6660,6 +7243,7 @@ function enterSelectionMode() {
   cancelPendingClick();
   cancelRegionDrag();
   if (state.pipeWizard) cancelPipeWizard(false);
+  if (state.placeWizard) cancelPlaceWizard(false);
   cancelFlameWizard(false);
   if (state.deleteMode) { state.deleteMode = false; updateDeleteModeUI(); }
   if (state.accurate) endAccurateMove();
@@ -7379,6 +7963,7 @@ function loop(now) {
   if (state.accurate) updateAccurateHold(tNow);
   if (state.scrollKeys.size && !state.accurate && !state.modalOpen && !state.regionDrag && !state.panning) applyScrollStep();
   if (state.level && stepBackgroundAnimation(tNow)) requestRender();
+  if (state.level && placeWizardAnimated(state.placeWizard)) requestRender();
   if (state.fitPending && stage.clientWidth > 40) fitView();
   if (state.needsRender) {
     state.needsRender = false;
@@ -7481,11 +8066,42 @@ function placeObject(cat, code, cx, cy, opts = {}) {
     return null;
   }
   const item = lv.addItem({ cat, code, x: sx, y: sy, extra: opts.extra || '', raw: '', dirty: true });
-  pushCommand(t('cmd.place'),
-    () => { lv.removeItem(item); if (state.selected === item) state.selected = null; afterMutation(); },
-    () => { lv.addItem(item); afterMutation(); });
+  if (opts.batch) {
+    opts.batch.items.push(item);
+  } else {
+    pushCommand(t('cmd.place'),
+      () => { lv.removeItem(item); if (state.selected === item) state.selected = null; afterMutation(); },
+      () => { lv.addItem(item); afterMutation(); });
+  }
   afterMutation();
   return item;
+}
+
+/** 连续滑动放置物件：一次按下→拖动→抬起合并为一条撤销命令。 */
+function beginObjectDrag(pointerId) {
+  if (state.objectDrag && state.objectDrag.pointerId !== pointerId) finishObjectDrag();
+  if (!state.objectDrag) state.objectDrag = { pointerId, items: [] };
+  return state.objectDrag;
+}
+
+function finishObjectDrag() {
+  const drag = state.objectDrag;
+  state.objectDrag = null;
+  if (!drag || !drag.items.length) return;
+  const lv = state.level;
+  if (!lv) return;
+  const items = drag.items;
+  pushCommand(items.length > 1 ? t('cmd.placeMany', { n: items.length }) : t('cmd.place'),
+    () => {
+      for (const item of items) lv.removeItem(item);
+      if (state.selected && items.includes(state.selected)) state.selected = null;
+      afterMutation();
+    },
+    () => {
+      for (const item of items) if (!lv.items.includes(item)) lv.addItem(item);
+      afterMutation();
+    });
+  afterMutation();
 }
 
 function eraseAt(cx, cy) {
@@ -7914,6 +8530,7 @@ function onCanvasPointerDown(e) {
     if (state.touchPointers.size >= 2) {
       cancelPendingClick();
       cancelRegionDrag();
+      finishObjectDrag();
       finishAutopairDrag();
       state.touchIntent = null;
       state.lastPointerDown = null;
@@ -7991,6 +8608,25 @@ function onCanvasPointerDown(e) {
         handleFlameLeftClick(cx, cy);
         return;
       }
+      if (tcat === 0 && isStepToolCode(tcode)) {
+        const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        const prev = state.lastPointerDown;
+        const cellItems = itemsInCell(cx, cy);
+        if (prev && prev.pointerId === e.pointerId && prev.cx === cx && prev.cy === cy
+          && now - prev.time <= CLICK_DEFER_MS && cellItems.length) {
+          // 双击已有物件时保留选中入口，同时结束分步放置
+          cancelPendingClick();
+          state.lastPointerDown = null;
+          state.suppressClick = true;
+          if (state.placeWizard) cancelPlaceWizard(false);
+          selectItem(cellItems[cellItems.length - 1]);
+          return;
+        }
+        state.lastPointerDown = { time: now, cx, cy, pointerId: e.pointerId };
+        if (state.accurate) endAccurateMove();
+        handleStepToolLeftClick(tcode, cx, cy);
+        return;
+      }
       const regionKind = tcat === 2 && tcode === 34 ? 'camera'
         : (tcat === 2 && tcode === 32 && state.fluidPlace.type === 2) ? 'fluid'
           : (tcat === 0 && (tcode === 40 || tcode === 41)) ? 'fish' : null;
@@ -8036,7 +8672,9 @@ function onCanvasPointerDown(e) {
       beginStroke();
       paintCell(cx, cy, state.tool.id);
     } else if (state.tool.kind === 'object') {
+      const drag = beginObjectDrag(e.pointerId);
       placeObject(state.tool.cat, state.tool.code, cx, cy, {
+        batch: drag,
         extra: buildToolExtra(state.tool.cat, state.tool.code),
       });
     }
@@ -8135,9 +8773,12 @@ canvas.addEventListener('pointermove', (e) => {
     }
   } else if (state.stroke && state.tool.kind === 'block') {
     paintCell(cx, cy, state.tool.id);
-  } else if (state.tool.kind === 'object' && (e.buttons & 1) && !e.altKey) {
+  } else if (state.tool.kind === 'object' && (e.buttons & 1) && !e.altKey
+    && !(state.tool.cat === 0 && (isStepToolCode(state.tool.code) || state.tool.code === 49))) {
+    const drag = beginObjectDrag(e.pointerId);
     placeObject(state.tool.cat, state.tool.code, cx, cy, {
       quiet: true,
+      batch: drag,
       extra: buildToolExtra(state.tool.cat, state.tool.code),
     });
   }
@@ -8175,6 +8816,7 @@ function endPointer(e) {
   }
   state.eraserCell = null;
   state.suppressClick = false;
+  finishObjectDrag();
   finishAutopairDrag();
   endStroke();
   if (middleClick) performMiddleClickAction();
@@ -8227,6 +8869,7 @@ canvas.addEventListener('pointerleave', () => {
 
 canvas.addEventListener('wheel', (e) => {
   if (!state.level) return;
+  if (state.placeWizard && adjustPlaceWizardWheel(e.deltaY < 0 ? 1 : -1)) { e.preventDefault(); return; }
   if (e.altKey) {
     const handled = adjustToolVariant(e.deltaY > 0 ? 1 : -1);
     if (handled) { e.preventDefault(); return; }
@@ -8398,6 +9041,7 @@ function onLangChange() {
   buildItemPane();
   renderCheck();
   renderPalette();
+  renderPlaceWizardPanel();
   updateStatus();
   updateAccurateReadout();
   updateSidebarButtons();
@@ -8412,6 +9056,11 @@ document.querySelectorAll('#palette-tabs button').forEach((b) => {
   };
 });
 $('#palette').addEventListener('wheel', (e) => {
+  if (state.placeWizard) {
+    adjustPlaceWizardWheel(e.deltaY < 0 ? 1 : -1);
+    e.preventDefault();
+    return;
+  }
   const handled = adjustToolVariant(e.deltaY > 0 ? 1 : -1);
   if (handled) e.preventDefault();
 }, { passive: false });
@@ -8614,6 +9263,7 @@ window.addEventListener('keydown', (e) => {
     if (state.regionDrag) { cancelRegionDrag(); return; }
     if (state.flameWizard) { cancelFlameWizard(); return; }
     if (state.pipeWizard) { cancelPipeWizard(); return; }
+    if (state.placeWizard) { cancelPlaceWizard(); return; }
     if (state.selection.active) {
       if (state.selection.copying || state.selection.copyDrag || state.selection.moveDrag || state.selection.rectDrag) cancelSelectionDrags();
       else exitSelectionMode();
@@ -8668,6 +9318,7 @@ window.addEventListener('blur', () => {
   state.middleClick = null;
   state.eHeld = false;
   cancelItemDrag();
+  finishObjectDrag();
   finishAutopairDrag();
   canvas.classList.remove('grab');
   state.panning = null;

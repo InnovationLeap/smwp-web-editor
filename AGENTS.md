@@ -3,9 +3,15 @@
 ## 项目概览
 
 - 纯静态 Web 编辑器：直接读写 Super Mario Worker Project 关卡（`.smwl` / `.mfl` / `.smwlx`），无构建步骤、无第三方依赖；`index.html` + ES Module。
-- 主要文件：`js/app.js`（界面 / 画布 / 交互 / 导出）、`js/level.js`（格式解析、序列化、gzip、体检）、`js/items.js`（图标、坐标补正、行内参数）、`js/i18n.js`（中英文案）、`js/manifest.js`（生成文件，勿手改）、`css/app.css`、`assets/`（素材）、`source/`（GM82 源数据副本）、`tools/`、`test/`。
-- 原版行为基准（**只读，不得修改**）：`../smwp_gm82/Super-Mario-Worker-Project-GM82/`（GameMaker 8.2 工程，v1.8.0-beta.3，`global.version=1715`）。关卡格式、坐标补正、编辑器行为均以它为准。
+- 主要文件：`js/app.js`（界面 / 画布 / 交互 / 导出）、`js/level.js`（格式解析、序列化、gzip、体检）、`js/items.js`（图标、坐标补正、行内参数）、`js/touch.js`（触屏意图判定）、`js/stepwizard.js`（分步放置的几何/参数辅助）、`js/platform.js`（移动平台识别）、`js/i18n.js`（中英文案，含移动端 `.touch` 文案）、`js/manifest.js`（生成文件，勿手改）、`css/app.css`、`assets/`（素材）、`source/`（GM82 源数据副本）、`tools/`、`test/`。
+- 原版行为基准（**只读，不得修改**）：`../smwp_gm82/Super-Mario-Worker-Project-GM82/`（GameMaker 8.2 工程，v1.8.0-beta.3，`global.version=1715`）。关卡格式与坐标补正以它为准；编辑器交互以它为参考，不要求逐项 1:1 复刻，应按桌面端/移动端 Web 的人性化操作进行调整（见下方「交互设计原则」）。
 - 与 GM8 编辑器的功能差距、待办与对齐修正，统一登记在 [`MAINTENANCE.md`](MAINTENANCE.md)。**开工前先读它。**
+
+## 交互设计原则（强制）
+
+- GM82/GM8 源码是行为参考，不是交互上的硬性 1:1 要求；功能与交互应以桌面端和移动端 Web 用户都能方便操作为先。
+- 手机端没有鼠标滚轮与悬停。凡通过滚轮、悬停或键盘完成的操作，必须提供触屏可达的等价入口（例如迷你浮动面板、滑条、数字输入、按钮等），不能把滚轮/悬停作为唯一方式。
+- 新增或调整功能时，同时考虑桌面端与移动端的可发现性、可达性与误触；GM8 行为与 Web 易用性冲突时优先易用性，并在提交说明与 README 中记录差异。
 
 ## 维护文档规则（强制）
 
@@ -23,7 +29,7 @@
 
 一个功能/修正项只有在满足以下条件后才算完成，才能从 `MAINTENANCE.md` 删除：
 
-1. 条目「验收」全部满足；GM8 有明确行为时按其行为对齐（GM8 明显 bug/怪癖可修复，但需在提交说明与文档中注明）。
+1. 条目「验收」全部满足；GM8 有明确行为时优先参考并对齐；明显 bug/怪癖或不适配 Web/移动端的交互可做用户友好的调整（需在提交说明与文档中注明）。
 2. `node --test test/roundtrip.test.mjs` 通过；`node tools/smwl.mjs roundtrip .` 无 mismatch。涉及新逻辑的补自动化测试。
 3. 界面可操作，文案中英齐全（`js/i18n.js`）；用户可见行为变化同步更新 `README.md`（功能 / 操作 / 已知限制）。
 4. 改动未破坏未修改内容的字节级回写（round-trip）；保存/打开仍能正确读写规范关卡。

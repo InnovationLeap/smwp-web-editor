@@ -665,6 +665,41 @@ aside {
   box-shadow: 0 2px 10px var(--shadow);
 }
 .autopair-bar.hidden { display: none; }
+.wizard-panel {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 29;
+  width: min(292px, calc(100% - 24px));
+  max-height: min(70vh, 460px);
+  overflow: auto;
+  background: var(--canvas-plate);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 8px 10px;
+  box-shadow: 0 4px 16px var(--shadow);
+  color: var(--text);
+  font-size: 12px;
+}
+.wizard-panel.hidden { display: none; }
+.wizard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.wizard-head strong { font-size: 13px; }
+.wizard-close { padding: 1px 7px; line-height: 1.3; font-size: 15px; }
+.wizard-hint { color: var(--muted); font-size: 11px; line-height: 1.4; margin-bottom: 4px; }
+.wizard-check { display: flex; align-items: center; gap: 6px; margin: 5px 0; cursor: pointer; }
+.wizard-check input { accent-color: var(--accent); }
+.wizard-row { margin: 6px 0; }
+.wizard-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wizard-number {
+  width: 68px;
+  padding: 2px 5px;
+  text-align: right;
+  font: 11px/1.3 var(--mono);
+}
+.wizard-row-head .wizard-number { width: 68px; flex: 0 0 68px; }
+.wizard-row input[type="range"] { width: 100%; margin: 3px 0 0; accent-color: var(--accent); }
+.wizard-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.wizard-actions button { padding: 4px 10px; font-size: 12px; }
 .ap-label { font: 12px/1.35 var(--mono); }
 .ap-btn { padding: 3px; min-width: 34px; min-height: 34px; display: inline-flex; align-items: center; justify-content: center; }
 .ap-btn.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
@@ -790,6 +825,12 @@ aside {
   #topbar .chk span { display: none; }
   #right .chk { white-space: normal; align-items: flex-start; }
   #right .chk input { margin-top: 2px; }
+  .wizard-panel {
+    right: 56px;
+    bottom: 10px;
+    width: min(280px, calc(100% - 68px));
+    max-height: 52vh;
+  }
   main {
     grid-template-columns: minmax(0, 1fr);
     height: calc(100vh - 48px);

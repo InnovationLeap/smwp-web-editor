@@ -11,6 +11,8 @@
  * 本模块不依赖 DOM 才能被 Node 工具引用；只有 setLang/applyStatic 会碰 document。
  */
 
+import { detectMobilePlatform } from './platform.js';
+
 const DICT = {
   zh: {
     'app.title': 'SMWP Web Editor',
@@ -50,20 +52,25 @@ const DICT = {
     'autopair.invalid.overlap': '目标格已有本组合的方块，不能重复放置',
     'cmd.autopair': '自动配对组合',
     'btn.imitatorHint': '在方块工具与模仿者(42)之间切换（中键单击也可切换）；模仿者模式下滚轮改地面编号，Alt+左键吸取地面编号',
+    'btn.imitatorHint.touch': '在方块工具与模仿者(42)之间切换；模仿者模式下可在左上角输入框修改地面编号',
     'imitator.badge': '模仿者 42 · 地面编号',
     'imitator.block': '地面编号',
     'imitator.on': '模仿者模式：地面编号 {id}（滚轮切换 1..425，跳过 253–273；方块/网格半透明，中键切回方块）',
+    'imitator.on.touch': '模仿者模式：地面编号 {id}（可在左上角输入框修改；方块/网格半透明）',
     'imitator.off': '已切回方块工具',
     'imitator.picked': '已吸取地面编号 {id}',
     'toast.imitatorBlockRange': '模仿者地面编号必须是 1..425 且不能是 253..273',
     'btn.selectHint': '选区模式（U）：拖框选择；T 切 ANY/FULL/HALF；拖动移动；Ctrl+C 复制；Ctrl+V 粘贴；Delete 删除',
     'btn.pan': '平移',
     'btn.panHint': '切换摆放/平移模式：当前为摆放模式；点击进入平移模式（左键/单指拖动移动镜头）',
+    'btn.panHint.touch': '切换摆放/平移模式：当前为摆放模式；点击进入平移模式（单指拖动移动镜头）',
     'btn.panHintOn': '切换摆放/平移模式：当前为平移模式；点击回到摆放模式',
     'pan.badge': '平移模式：拖动移动镜头',
     'pan.status': '平移模式',
     'pan.on': '平移模式：左键/单指拖动移动镜头（右键不删除）；点击「平移」按钮或选择工具返回摆放模式',
     'pan.off': '已回到摆放模式：左键/单指继续摆放或编辑',
+    'pan.on.touch': '平移模式：单指拖动移动镜头；点击「平移」按钮或选择工具返回摆放模式',
+    'pan.off.touch': '已回到摆放模式：单指继续摆放或编辑',
     'sel.copy': '复制 (Ctrl+C)',
     'sel.paste': '粘贴 (Ctrl+V)',
     'sel.mode': '模式 (T)',
@@ -123,6 +130,9 @@ const DICT = {
     'palette.objHint': '{cat}：左键放置 / 右键擦除，Alt+左键吸取',
     'palette.pipeHint': '通道连接：选择标记页首格 PASSAGE 后依次点击入口 → 入口朝向 → 出口 → 出口朝向',
     'palette.markHint': '标记（含通道）：左键放置/选通道；右键擦除，Alt+左键吸取',
+    'palette.blockHint.touch': '地形：点按绘制；使用橡皮擦工具删除',
+    'palette.objHint.touch': '{cat}：点按放置；使用橡皮擦工具删除',
+    'palette.markHint.touch': '标记（含通道）：点按放置/选通道；使用橡皮擦工具删除',
     'palette.page': '第 {page} / {pages} 页',
     'palette.prev': '上一页',
     'palette.next': '下一页',
@@ -270,11 +280,14 @@ const DICT = {
     'item.delete': '删除物件',
     'item.center': '居中显示',
     'item.hint': '在关卡里双击物件，或按住 Alt 点击物件，即可编辑它的参数。',
+    'item.hint.touch': '双击物件（或选中物件后）在「物件」面板编辑参数。',
 
     'xf.jumph': '跳跃高度',
     'xf.shell': '龟壳类型',
     'xf.dir': '方向（0：上；1：下；2：左；3：右）',
     'xf.radius': '半径',
+    'xf.maxRadius': '花瓣最大半径',
+    'xf.radiusSpeed': '半径变化速度',
     'xf.startAngle': '起始角度',
     'xf.radarSpeed': '速度',
     'xf.count': '飞龟个数',
@@ -353,8 +366,35 @@ const DICT = {
     'scene.selectFirst': '请先选中场景控制元件（33）',
     'scene.item': '场景控制',
     'flame.stepDir': '喷火枪：已定位置，移动鼠标选择方向后再次左键确认（右键/Esc 取消）',
+    'flame.stepDir.touch': '喷火枪：已定位置，再次点击选择方向',
     'flame.cancelled': '已取消喷火枪放置',
     'flame.placed': '喷火枪已放置，方向：{dir}',
+    'wizard.title': '{label} 参数',
+    'wizard.finish': '完成放置',
+    'wizard.clockwise': '顺时针旋转',
+    'wizard.otherCell': '请点击中心以外的格子',
+    'wizard.orbit': '半径 {radius} · 角度 {angle}°',
+    'spot.petal': '花瓣探照灯',
+    'spot.stepRadius': '探照灯：点击另一格设置半径和初始角度（也可用面板滑条；右键/Esc 取消）',
+    'spot.stepSpeed': '探照灯：滚轮或面板滑条调整旋转速度（当前 {speed}），左键确认',
+    'spot.stepPetalRadius': '花瓣探照灯：点击设置最大半径（也可用面板滑条）',
+    'spot.stepPetalSpeed': '花瓣探照灯：滚轮或面板滑条调整半径变化速度（当前 {speed}），左键确认',
+    'spot.placed': '探照灯已放置（半径 {radius}，角度 {angle}，速度 {speed}）',
+    'spot.cancelled': '已取消探照灯放置',
+    'goldfly.stepRadius': '金飞龟：点击另一格设置轨道半径和初始角度（也可用面板滑条；右键/Esc 取消）',
+    'goldfly.stepCount': '金飞龟：滚轮或面板滑条调整数量（当前 {count}），左键确认',
+    'goldfly.placed': '金飞龟已放置（半径 {radius}，角度 {angle}，数量 {count}）',
+    'goldfly.cancelled': '已取消金飞龟放置',
+    'jump.stepHeight': '跳乌龟：在上方点击设置高度，或在面板滑条设定（当前 {height}）；右键/Esc 取消',
+    'spot.stepRadius.touch': '探照灯：点击另一格设置半径和初始角度，或用面板滑条；面板中可取消',
+    'spot.stepSpeed.touch': '探照灯：用面板滑条调整旋转速度（当前 {speed}），点击画布或「完成放置」确认',
+    'spot.stepPetalRadius.touch': '花瓣探照灯：点击设置最大半径，或用面板滑条',
+    'spot.stepPetalSpeed.touch': '花瓣探照灯：用面板滑条调整半径变化速度（当前 {speed}），点击画布或「完成放置」确认',
+    'goldfly.stepRadius.touch': '金飞龟：点击另一格设置轨道半径和初始角度，或用面板滑条；面板中可取消',
+    'goldfly.stepCount.touch': '金飞龟：用面板滑条调整数量（当前 {count}），点击画布或「完成放置」确认',
+    'jump.stepHeight.touch': '跳乌龟：在上方点击设置高度，或用面板滑条（当前 {height}）；面板中可取消',
+    'jump.placed': '跳乌龟已放置（高度 {height}）',
+    'jump.cancelled': '已取消跳乌龟放置',
     'goldfly.trackLabel': '金飞龟 数量{count} 半径{radius}',
     'goldfly.tracksHeading': '金飞龟轨道（同格 {n} 轨）',
     'goldfly.trackSummary': '轨道 {n}：半径 {radius} / 角度 {angle} / 数量 {count} / 方向 {dir}',
@@ -454,6 +494,7 @@ const DICT = {
     'editor.autosolidHint': '开启后用方块工具绘制非空格子时，同格自动补 coto 18 实心标记（随笔画一起撤销）。',
     'editor.deleteMode': 'Delete 超级删除模式',
     'editor.deleteModeHint': '按 Delete 键开关（需确认）；开启后右键清空格内方块与所有物件。',
+    'editor.deleteModeHint.touch': 'Delete 超级删除模式需要键鼠操作；触屏请使用画布右侧的橡皮擦工具清空格子。',
     'editor.keys': '快捷键（Keyboard Config）',
     'editor.keysHint': '点击按键行后按下新组合键；Esc 取消；F5 不绑定（避免刷新）；浏览器保留键（Ctrl+L/W/T/N/R/O/P/H/J/F/D 等）会被拒绝。撤销/保存/删除/选区/自动配对等均已实现快捷键均可重绑；方向键/WASD 滚屏、精确移动中的 RFDG、+/- 与 Shift+↑↓ 水位、Space 平移、Esc 取消、Alt+左键吸取为固定键。GM8 的打开为 Ctrl+L，浏览器地址栏保留该键，故默认改为 Ctrl+Alt+O。',
     'key.listening': '按新键…',
@@ -491,11 +532,13 @@ const DICT = {
     'key.cpNext': '下一个检查点（GM8 PgDn）',
     'light.title': '光照（lightobject · 71 位）',
     'light.hint': '调色板物品格左上角灯泡：左键/右键翻转对应位（共享位 10 的同组物品会一起亮）；下方为额外照明位 59–68。修改写入 lightobject 并进入撤销栈。',
+    'light.hint.touch': '调色板物品格左上角灯泡：点按翻转对应位（共享位 10 的同组物品会一起亮）；下方为额外照明位 59–68。修改写入 lightobject 并进入撤销栈。',
     'light.summary': '当前点亮 {on} / 71 位',
     'light.object': 'lightobject 原始值（71 位 0/1）',
     'light.on': '亮',
     'light.off': '暗',
     'light.bulbTitle': '光照位 {bit}（{state}）；左键/右键翻转',
+    'light.bulbTitle.touch': '光照位 {bit}（{state}）；点按翻转',
     'light.toggled': '光照位 {bit}：{state}',
     'cmd.light': '光照位 {bit}',
     'light.fireball': '玩家火球',
@@ -514,8 +557,10 @@ const DICT = {
     'toast.objOffsetOff': '对象坐标补正：NO（不套用补正表；需与关卡制作时的 ObjOffset 设置一致）',
     'deleteMode.badge': 'DELETE MODE: ON',
     'deleteMode.confirmOn': '开启 Delete 超级删除模式？开启后右键点击会清空该格的地形与全部物件（可撤销）。',
+    'deleteMode.confirmOn.touch': '开启 Delete 超级删除模式？（触屏建议改用橡皮擦工具）',
     'deleteMode.confirmOff': '关闭 Delete 超级删除模式？',
     'deleteMode.on': '已开启 DELETE MODE：右键清空格内方块与物件',
+    'deleteMode.on.touch': '已开启 DELETE MODE（触屏请使用橡皮擦工具删除）',
     'deleteMode.off': '已关闭 Delete 超级删除模式',
     'cmd.deleteMode': '超级删除',
     'cmd.dragMove': '拖动物件',
@@ -557,6 +602,7 @@ const DICT = {
 
     'cmd.paint': '绘制地形',
     'cmd.place': '放置物件',
+    'cmd.placeMany': '放置物件（{n} 个）',
     'cmd.delete': '删除物件',
     'cmd.erase': '擦除地形',
     'cmd.move': '移动物件',
@@ -617,8 +663,10 @@ const DICT = {
     'pipe.occupied': '该格已有通道入口，不能在此再放一个入口',
     'pipe.stepStart': '通道连接：点击确定入口位置',
     'pipe.stepDirIn': '通道连接：移动鼠标并点击确定入口朝向',
+    'pipe.stepDirIn.touch': '通道连接：点击确定入口朝向',
     'pipe.stepExit': '通道连接：点击确定出口位置',
     'pipe.stepDirOut': '通道连接：移动鼠标并点击确定出口朝向',
+    'pipe.stepDirOut.touch': '通道连接：点击确定出口朝向',
     'pipe.cancelled': '已取消通道连接放置',
     'pipe.done': '已放置通道连接，配对编号：{n}',
     'pipe.name': '通道连接',
@@ -664,6 +712,7 @@ const DICT = {
     'bgm.refresh': '刷新',
     'bgm.clear': '清空自定义包',
     'bgm.customHint': '自定义音乐包：悬停曲目试听，点击选中；F8 暂停/继续。',
+    'bgm.customHint.touch': '自定义音乐包：点击曲目选择；播放中可点击「暂停/继续」。',
     'bgm.customItem': '{n}. {name}',
     'bgm.noAudioFiles': '所选位置中没有可用的音频文件（或缺少 ListConfig.ini 指向的文件）',
     'bgm.loaded': '已加载音乐包「{pack}」：{n} 首（编号 627 起）',
@@ -713,20 +762,25 @@ const DICT = {
     'autopair.invalid.overlap': 'A target cell already contains a block from this combo',
     'cmd.autopair': 'Autopair combo',
     'btn.imitatorHint': 'Switch between the block tool and imitator (42); middle-click also toggles. In imitator mode, the wheel changes the block index, Alt+click picks the block under the cursor.',
+    'btn.imitatorHint.touch': 'Switch between the block tool and imitator (42); in imitator mode, change the block index in the top-left input',
     'imitator.badge': 'Imitator 42 · block index',
     'imitator.block': 'Block index',
     'imitator.on': 'Imitator mode: block {id} (wheel cycles 1..425, skipping 253–273; blocks/grid dimmed; middle-click returns to blocks)',
+    'imitator.on.touch': 'Imitator mode: block {id} (change it in the top-left input; blocks and grid are dimmed)',
     'imitator.off': 'Back to block tool',
     'imitator.picked': 'Picked block index {id}',
     'toast.imitatorBlockRange': 'Imitator block index must be 1..425 excluding 253..273',
     'btn.selectHint': 'Selection mode (U): drag a box; T cycles ANY/FULL/HALF; drag to move; Ctrl+C copy; Ctrl+V paste; Delete removes',
     'btn.pan': 'Pan',
     'btn.panHint': 'Toggle place/pan mode: currently placement mode; click to enter pan mode (left-drag / one-finger drag moves the view)',
+    'btn.panHint.touch': 'Toggle place/pan mode: currently placement mode; tap to enter pan mode (one-finger drag moves the view)',
     'btn.panHintOn': 'Toggle place/pan mode: currently pan mode; click to return to placement mode',
     'pan.badge': 'PAN MODE: drag to move view',
     'pan.status': 'PAN',
     'pan.on': 'Pan mode: left-drag / one-finger drag moves the view (right-click disabled); click Pan or select a tool to return to placement',
     'pan.off': 'Placement mode: left-click / one-finger tap places or edits again',
+    'pan.on.touch': 'Pan mode: one-finger drag moves the view; tap Pan or select a tool to return to placement',
+    'pan.off.touch': 'Placement mode: a single-finger tap places or edits again',
     'sel.copy': 'Copy (Ctrl+C)',
     'sel.paste': 'Paste (Ctrl+V)',
     'sel.mode': 'Mode (T)',
@@ -786,6 +840,9 @@ const DICT = {
     'palette.objHint': '{cat}: left click to place, right click to erase, Alt+click to pick',
     'palette.pipeHint': 'Pipe connection: select PASSAGE (first cell of Marks), then click entrance → entrance direction → exit → exit direction',
     'palette.markHint': 'Marks (incl. pipe): left click to place / select PASSAGE; right click erases, Alt+click picks',
+    'palette.blockHint.touch': 'Terrain: tap to draw; use the eraser tool to delete',
+    'palette.objHint.touch': '{cat}: tap to place; use the eraser tool to delete',
+    'palette.markHint.touch': 'Marks (incl. pipe): tap to place / select PASSAGE; use the eraser tool to delete',
     'palette.page': 'Page {page} / {pages}',
     'palette.prev': 'Previous page',
     'palette.next': 'Next page',
@@ -933,11 +990,14 @@ const DICT = {
     'item.delete': 'Delete object',
     'item.center': 'Center view',
     'item.hint': 'Double-click an object (or Alt+click) to edit its parameters.',
+    'item.hint.touch': 'Double-tap an object (or select it) to edit its parameters in the Objects pane.',
 
     'xf.jumph': 'Jump height',
     'xf.shell': 'Koopa shell type',
     'xf.dir': 'Direction (0: up; 1: down; 2: left; 3: right)',
     'xf.radius': 'Radius',
+    'xf.maxRadius': 'Petal max radius',
+    'xf.radiusSpeed': 'Radius change speed',
     'xf.startAngle': 'Start angle',
     'xf.radarSpeed': 'Speed',
     'xf.count': 'Number of flying Koopas',
@@ -1016,8 +1076,35 @@ const DICT = {
     'scene.selectFirst': 'Select a scene control marker (33) first',
     'scene.item': 'Scene control',
     'flame.stepDir': 'Flamegun: position set; move the mouse to choose direction and left-click again (right-click/Esc cancels)',
+    'flame.stepDir.touch': 'Flamegun: position set; tap again to choose direction',
     'flame.cancelled': 'Flamegun placement cancelled',
     'flame.placed': 'Flamegun placed, direction: {dir}',
+    'wizard.title': '{label} settings',
+    'wizard.finish': 'Place',
+    'wizard.clockwise': 'Rotate clockwise',
+    'wizard.otherCell': 'Click a cell other than the center',
+    'wizard.orbit': 'Radius {radius} · angle {angle}°',
+    'spot.petal': 'Petal spotlight',
+    'spot.stepRadius': 'Spotlight: click another cell to set radius and start angle (or use the panel sliders; right-click/Esc cancels)',
+    'spot.stepSpeed': 'Spotlight: use the wheel or panel sliders to set spin speed (now {speed}); left-click to confirm',
+    'spot.stepPetalRadius': 'Petal spotlight: click to set max radius (or use the panel slider)',
+    'spot.stepPetalSpeed': 'Petal spotlight: use the wheel or panel sliders to set radius-change speed (now {speed}); left-click to confirm',
+    'spot.placed': 'Spotlight placed (radius {radius}, angle {angle}, speed {speed})',
+    'spot.cancelled': 'Spotlight placement cancelled',
+    'goldfly.stepRadius': 'Goldfly: click another cell to set orbit radius and start angle (or use the panel sliders; right-click/Esc cancels)',
+    'goldfly.stepCount': 'Goldfly: use the wheel or panel sliders to set count (now {count}); left-click to confirm',
+    'goldfly.placed': 'Goldfly placed (radius {radius}, angle {angle}, count {count})',
+    'goldfly.cancelled': 'Goldfly placement cancelled',
+    'jump.stepHeight': 'Jump turtle: click above to set height, or use the panel slider (now {height}); right-click/Esc cancels',
+    'spot.stepRadius.touch': 'Spotlight: tap another cell to set radius and start angle, or use the panel sliders; cancel from the panel',
+    'spot.stepSpeed.touch': 'Spotlight: use the panel slider to set spin speed (now {speed}); tap the canvas or Place to confirm',
+    'spot.stepPetalRadius.touch': 'Petal spotlight: tap to set max radius, or use the panel slider',
+    'spot.stepPetalSpeed.touch': 'Petal spotlight: use the panel slider to set radius-change speed (now {speed}); tap the canvas or Place to confirm',
+    'goldfly.stepRadius.touch': 'Goldfly: tap another cell to set orbit radius and start angle, or use the panel sliders; cancel from the panel',
+    'goldfly.stepCount.touch': 'Goldfly: use the panel slider to set count (now {count}); tap the canvas or Place to confirm',
+    'jump.stepHeight.touch': 'Jump turtle: tap above to set height, or use the panel slider (now {height}); cancel from the panel',
+    'jump.placed': 'Jump turtle placed (height {height})',
+    'jump.cancelled': 'Jump turtle placement cancelled',
     'goldfly.trackLabel': 'Goldfly count {count} radius {radius}',
     'goldfly.tracksHeading': 'Goldfly orbits ({n} tracks in this cell)',
     'goldfly.trackSummary': 'Track {n}: radius {radius} / angle {angle} / count {count} / dir {dir}',
@@ -1117,6 +1204,7 @@ const DICT = {
     'editor.autosolidHint': 'When on, painting non-empty blocks also adds a coto 18 solid marker in the same cell (undone with the stroke).',
     'editor.deleteMode': 'Delete super-delete mode',
     'editor.deleteModeHint': 'Toggle with Delete (confirmation required); right-click clears the cell terrain and all objects.',
+    'editor.deleteModeHint.touch': 'Delete super-delete mode needs a keyboard and mouse; on touch, use the eraser tool on the right side of the canvas.',
     'editor.keys': 'Keyboard config',
     'editor.keysHint': 'Click a binding row, then press the new combination; Esc cancels; F5 is rejected (page refresh); browser-reserved combos (Ctrl+L/W/T/N/R/O/P/H/J/F/D, …) are rejected. Implemented shortcuts (undo/save/delete/selection/autopair, etc.) are rebindable; arrows/WASD scrolling, RFDG accurate steps, ± and Shift+↑↓ water, Space pan, Esc cancel, Alt+click pick are fixed. GM8 opens with Ctrl+L, which the browser reserves, so the default is Ctrl+Alt+O.',
     'key.listening': 'Press a key…',
@@ -1154,11 +1242,13 @@ const DICT = {
     'key.cpNext': 'Next checkpoint (GM8 PgDn)',
     'light.title': 'Lighting (lightobject · 71 bits)',
     'light.hint': 'Bulb at the top-left of palette cells: left/right-click flips that bit (items sharing bit 10 toggle together). Bits 59–68 are extra lighting below. Changes write lightobject and go through undo.',
+    'light.hint.touch': 'Bulb at the top-left of palette cells: tap to flip that bit (items sharing bit 10 toggle together). Bits 59–68 are extra lighting below. Changes write lightobject and go through undo.',
     'light.summary': '{on} / 71 bits lit',
     'light.object': 'Raw lightobject value (71 binary chars)',
     'light.on': 'on',
     'light.off': 'off',
     'light.bulbTitle': 'Light bit {bit} ({state}); left/right-click to flip',
+    'light.bulbTitle.touch': 'Light bit {bit} ({state}); tap to flip',
     'light.toggled': 'Light bit {bit}: {state}',
     'cmd.light': 'Light bit {bit}',
     'light.fireball': 'Player fireball',
@@ -1177,8 +1267,10 @@ const DICT = {
     'toast.objOffsetOff': 'Object offset correction: NO (match the setting used when the level was made)',
     'deleteMode.badge': 'DELETE MODE: ON',
     'deleteMode.confirmOn': 'Turn on Delete super-delete mode? Right-click will clear the cell terrain and all objects (undoable).',
+    'deleteMode.confirmOn.touch': 'Turn on Delete super-delete mode? On touch, using the eraser tool is recommended.',
     'deleteMode.confirmOff': 'Turn off Delete super-delete mode?',
     'deleteMode.on': 'DELETE MODE ON: right-click clears terrain and objects in the cell',
+    'deleteMode.on.touch': 'DELETE MODE ON (use the eraser tool on touch devices)',
     'deleteMode.off': 'Delete super-delete mode turned off',
     'cmd.deleteMode': 'Super delete',
     'cmd.dragMove': 'Drag item',
@@ -1220,6 +1312,7 @@ const DICT = {
 
     'cmd.paint': 'Paint terrain',
     'cmd.place': 'Place object',
+    'cmd.placeMany': 'Place objects ({n})',
     'cmd.delete': 'Delete object',
     'cmd.erase': 'Erase terrain',
     'cmd.move': 'Move object',
@@ -1280,8 +1373,10 @@ const DICT = {
     'pipe.occupied': 'This cell already has a pipe entrance',
     'pipe.stepStart': 'Pipe connection: click to set the entrance',
     'pipe.stepDirIn': 'Pipe connection: move the mouse and click to set the entrance direction',
+    'pipe.stepDirIn.touch': 'Pipe connection: tap to set the entrance direction',
     'pipe.stepExit': 'Pipe connection: click to set the exit',
     'pipe.stepDirOut': 'Pipe connection: move the mouse and click to set the exit direction',
+    'pipe.stepDirOut.touch': 'Pipe connection: tap to set the exit direction',
     'pipe.cancelled': 'Pipe placement cancelled',
     'pipe.done': 'Pipe connection placed, pairing number: {n}',
     'pipe.name': 'Pipe connection',
@@ -1327,6 +1422,7 @@ const DICT = {
     'bgm.refresh': 'Refresh',
     'bgm.clear': 'Clear pack',
     'bgm.customHint': 'Custom pack: hover a track to audition, click to select; F8 pauses/resumes.',
+    'bgm.customHint.touch': 'Custom pack: tap a track to select it; use Pause/Resume while playing.',
     'bgm.customItem': '{n}. {name}',
     'bgm.noAudioFiles': 'No usable audio files found (or ListConfig.ini names are missing)',
     'bgm.loaded': 'Loaded pack "{pack}": {n} tracks (IDs from 627)',
@@ -1354,6 +1450,31 @@ export function t(key, vars = {}) {
   const table = DICT[current] || DICT.zh;
   const text = table[key] ?? DICT.zh[key] ?? key;
   return String(text).replace(/\{(\w+)\}/g, (m, k) => (vars[k] != null ? String(vars[k]) : m));
+}
+
+let cachedMobilePlatform = null;
+
+/** 移动端平台判断结果会缓存；无 navigator 的 Node 环境按桌面处理。 */
+function isMobileUI() {
+  if (cachedMobilePlatform === null) {
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    cachedMobilePlatform = detectMobilePlatform({
+      mobile: nav && nav.userAgentData ? nav.userAgentData.mobile : undefined,
+      userAgent: nav ? nav.userAgent : '',
+      maxTouchPoints: nav ? nav.maxTouchPoints : 0,
+    });
+  }
+  return cachedMobilePlatform;
+}
+
+/** 桌面端取原 key；移动端优先取 `${key}.touch`，没有时回退原 key。 */
+export function tMobile(key, vars = {}) {
+  if (isMobileUI()) {
+    const table = DICT[current] || DICT.zh;
+    const mobileKey = key + '.touch';
+    if (table[mobileKey] != null || DICT.zh[mobileKey] != null) return t(mobileKey, vars);
+  }
+  return t(key, vars);
 }
 
 /** 中英文切换；在浏览器里同时刷新 lang 属性与静态文案 */
@@ -1387,15 +1508,15 @@ export function initLang() {
 export function applyStatic(root = document) {
   if (!root || !root.querySelectorAll) return;
   for (const el of root.querySelectorAll('[data-i18n]')) {
-    el.textContent = t(el.dataset.i18n);
+    el.textContent = tMobile(el.dataset.i18n);
   }
   for (const el of root.querySelectorAll('[data-i18n-title]')) {
-    el.title = t(el.dataset.i18nTitle);
+    el.title = tMobile(el.dataset.i18nTitle);
   }
   for (const el of root.querySelectorAll('[data-i18n-placeholder]')) {
-    el.placeholder = t(el.dataset.i18nPlaceholder);
+    el.placeholder = tMobile(el.dataset.i18nPlaceholder);
   }
   for (const el of root.querySelectorAll('[data-i18n-aria]')) {
-    el.setAttribute('aria-label', t(el.dataset.i18nAria));
+    el.setAttribute('aria-label', tMobile(el.dataset.i18nAria));
   }
 }

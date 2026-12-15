@@ -14,6 +14,8 @@ import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
 import { shouldCommitTouchIntent } from '../js/touch.js';
+import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue } from '../js/stepwizard.js';
+import { detectMobilePlatform } from '../js/platform.js';
 import { AUTOPAIR_GROUPS, AUTOPAIR_CHECKS, autopairCheckFor, autopairChoiceValid, autopairPlan } from '../js/autopair.js';
 import { lightBitForItem, normalizeLightString, toggleLightBitInString, countLitBits, EXTRA_LIGHT_BITS } from '../js/lighting.js';
 import {
@@ -503,6 +505,38 @@ test('触摸单指操作延迟确认，双指捏合时不落子', () => {
   assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 1, x: 104, y: 104 }), false);
   assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 1, x: 110, y: 100 }), true);
   assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 1, ended: true }), true);
+});
+
+test('探照灯 / 金飞龟 / 跳乌龟分步放置的几何与参数边界', () => {
+  assert.deepEqual(orbitFromCells(2, 3, 3, 3), { radius: 32, angle: 0 });
+  assert.deepEqual(orbitFromCells(2, 3, 2, 2), { radius: 32, angle: 90 });
+  assert.deepEqual(orbitFromCells(2, 3, 3, 2), { radius: 45, angle: 45 });
+  // 对角点击：半径向下取整，角度按 GM82 的 0..359 逆时针方向
+  assert.deepEqual(orbitFromCells(2, 3, 4, 5), { radius: 90, angle: 315 });
+  // 跳乌龟只能向上设置高度，按整格 32px 换算并限制 1..999
+  assert.equal(jumpHeightFromCells(5, 3), 64);
+  assert.equal(jumpHeightFromCells(5, 5), null);
+  assert.equal(jumpHeightFromCells(0, 100), null);
+  assert.equal(jumpHeightFromCells(5, 3 - 40), 999);
+  // 探照灯速度 1..360 环绕；面板输入按范围夹取
+  assert.equal(wrapSpinSpeed(1, -1), 360);
+  assert.equal(wrapSpinSpeed(360, 1), 1);
+  assert.equal(wrapSpinSpeed(10, 2), 12);
+  assert.equal(clampStepValue(-500, -99, 99), -99);
+  assert.equal(clampStepValue(500, 1, 360), 360);
+  assert.equal(clampStepValue(12.9, 1, 360), 12);
+});
+
+test('设备平台识别：移动 UA、iPadOS 触屏与桌面端', () => {
+  assert.equal(detectMobilePlatform({ userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36' }), true);
+  assert.equal(detectMobilePlatform({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' }), true);
+  // iPadOS 13+ 桌面版 UA + 多点触控
+  assert.equal(detectMobilePlatform({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 5 }), true);
+  assert.equal(detectMobilePlatform({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }), false);
+  // UA Client Hints 的 mobile=true 可直接确认；false 仍继续按 UA/触屏判断
+  assert.equal(detectMobilePlatform({ mobile: true, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }), true);
+  assert.equal(detectMobilePlatform({ mobile: false, userAgent: 'Mozilla/5.0 (Linux; Android 14) Mobile' }), true);
+  assert.equal(detectMobilePlatform({ mobile: false, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }), false);
 });
 
 test('调色板图标采用统一比例，仅超过基准的大物件单独缩小', () => {
