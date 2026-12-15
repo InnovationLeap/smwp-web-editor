@@ -97,6 +97,10 @@ export function iconFor(cat, code, opts = {}) {
   if (cat === 0) {
     const dir = Math.max(0, Math.min(3, Number(opts.dir ?? 0) || 0));
     const shell = Math.max(0, Math.min(11, Number(opts.shell ?? 0) || 0));
+    // 调色板专用：GM82 给金乌龟用干净的独立预览精灵，避免旧 bank 帧的残影把内容包围盒拉高、图标偏位
+    if (code === 38 && opts.palette && has('s_troopagold')) {
+      return { bank: 's_troopagold', frame: 1, ax: 16, ay: 32 };
+    }
     if (code === 17) {
       const bank = ['s_groundpiranhaup', 's_groundpiranhadown', 's_groundpiranhaleft', 's_groundpiranharight'][dir];
       if (has(bank)) return { bank, frame: 2, ax: 16, ay: 16 };

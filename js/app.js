@@ -3482,7 +3482,7 @@ function renderPalette() {
     } else if (cat === 0 && (code === 40 || code === 41)) {
       applyFishAreaPaletteIcon(cell, code, cellSize);
     } else {
-      const icon = iconFor(cat, code, { assist: state.colorAssist, ...currentVariantValues(cat, code) });
+      const icon = iconFor(cat, code, { palette: true, assist: state.colorAssist, ...currentVariantValues(cat, code) });
       if (icon) {
         const sizes = MANIFEST.bankSizes || {};
         const boxes = MANIFEST.bankFrames || {};

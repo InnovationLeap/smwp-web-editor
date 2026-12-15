@@ -163,7 +163,7 @@ test('全景图特殊素材清单包含 GM82 精灵库', () => {
   vm.runInNewContext(src, sandbox);
   const banks = sandbox.window.SMWP_MANIFEST.banks;
   const required = [
-    's_block85', 's_waterlittle', 's_fish1', 's_roto', 's_troopagoldfly', 's_fishlabel', 's_swimfishbegin', 's_swimfishend',
+    's_block85', 's_waterlittle', 's_fish1', 's_troopagold', 's_roto', 's_troopagoldfly', 's_fishlabel', 's_swimfishbegin', 's_swimfishend',
     's_flyfishbegin', 's_flyfishend', 's_spike', 's_mfc', 's_troopashell', 's_trooparedshell',
     's_troopablueshell', 's_troopashellgold', 's_buzzyshell', 's_spinyshell',
     's_enemiesblock2', 's_enemiesblock3', 's_platforms', 's_platformlabels',
@@ -554,6 +554,9 @@ test('敌人变体图标按龟壳/地刺/喷火枪类型映射到 GM82 精灵', 
     assert.deepEqual(iconFor(0, 37, { dir: 3 }), { bank: 's_mfc4', frame: 0, ax: 0, ay: 0 });
     assert.deepEqual(iconFor(0, 49, { cycle: 0 }), { bank: 's_flamegun', frame: 0, ax: 0, ay: 0 });
     assert.deepEqual(iconFor(0, 49, { cycle: 1 }), { bank: 's_flameguncycleb', frame: 0, ax: 0, ay: 0 });
+    // 金乌龟调色板使用 GM82 的干净预览精灵；载入关卡里的默认表现仍用旧 bank
+    assert.deepEqual(iconFor(0, 38, { palette: true }), { bank: 's_troopagold', frame: 1, ax: 16, ay: 32 });
+    assert.deepEqual(iconFor(0, 38), { bank: 's_enemiesbank', frame: 37, ax: 16, ay: 32 });
     // 类型越界时夹取到有效范围
     assert.deepEqual(iconFor(0, 43, { shell: 99 }), { bank: 's_spinyshell', frame: 1, ax: 16, ay: 16 });
   } finally {

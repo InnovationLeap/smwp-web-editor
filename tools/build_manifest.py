@@ -33,7 +33,7 @@ SPRITES = ROOT / "assets" / "sprites"
 BACKGROUNDS = ROOT / "assets" / "backgrounds"
 
 BANKS = [
-    "s_blocks_sheet", "s_block85", "s_waterlittle", "s_fish1", "s_enemiesbank", "s_edbonusbank", "s_sceneriesbank",
+    "s_blocks_sheet", "s_block85", "s_waterlittle", "s_fish1", "s_troopagold", "s_enemiesbank", "s_edbonusbank", "s_sceneriesbank",
     "s_markersbank", "s_markersbank2", "s_markersbank3", "s_markersbank4",
     "s_checkpoint", "s_sealroof", "s_scrollcenter", "s_onlyyou",
     "s_platforms", "s_platformlabels", "s_pointblock5", "s_pointblock6",
