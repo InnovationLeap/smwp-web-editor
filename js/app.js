@@ -243,6 +243,7 @@ const OBJECT_OFFSET_KEY = 'smwp.objectOffset';
 const KEYBINDINGS_KEY = 'smwp.keybindings';
 const PAN_MODE_KEY = 'smwp.panMode';
 const WIZARD_STEP_KEY = 'smwp.wizardStep';
+const INFO_BRICK_TEXT_KEY = 'smwp.infoBrickText';
 
 function initRenderPrefs() {
   try {
@@ -5735,6 +5736,7 @@ function applyPipeEditorState(item, next) {
 
 /** 参数范围校验：返回 i18n 键或 null */
 function paramValueError(item, f, values) {
+  if (f.type === 'text') return null;
   const v = Math.trunc(Number(values[f.key]));
   if (!Number.isFinite(v)) return 'toast.invalidNumber';
   if (item.cat === 0 && item.code === 35 && f.key === 'jumph' && (v < 1 || v > 999)) return 'toast.jumpHeightRange';
@@ -5987,6 +5989,7 @@ function buildItemPane() {
         if (nextExtra === oldExtra) return;
         item.extra = nextExtra;
         item.dirty = true;
+        if (item.cat === 2 && item.code === 26 && f.key === 'text') rememberInfoBrickText(nextValues[f.key]);
         pushCommand(t('cmd.field', { label: paramLabel(f) }),
           () => { item.extra = oldExtra; item.dirty = true; afterMutation(); buildItemPane(); },
           () => { item.extra = nextExtra; item.dirty = true; afterMutation(); buildItemPane(); });
@@ -8715,6 +8718,63 @@ function itemsInCell(cx, cy) {
   return out;
 }
 
+/* ---- 信息砖（标记 26）：放置时输入文字，默认沿用上一次输入 ---- */
+function getLastInfoBrickText() {
+  try { return localStorage.getItem(INFO_BRICK_TEXT_KEY) ?? ''; } catch { return ''; }
+}
+
+function rememberInfoBrickText(text) {
+  try { localStorage.setItem(INFO_BRICK_TEXT_KEY, String(text ?? '')); } catch { /* ignore */ }
+}
+
+/** 放置信息砖前弹出文本输入框；确定后以该文本放置，取消不放置。 */
+function openInfoBrickDialog(cx, cy, opts = {}) {
+  const body = document.createElement('div');
+  const hint = document.createElement('p');
+  hint.className = 'readout';
+  hint.textContent = t('info.hint');
+  body.appendChild(hint);
+  const row = document.createElement('div');
+  row.className = 'field wide';
+  const label = document.createElement('label');
+  label.textContent = t('xf.text');
+  label.htmlFor = 'info-brick-text-input';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.id = 'info-brick-text-input';
+  input.autocomplete = 'off';
+  input.value = getLastInfoBrickText();
+  input.setAttribute('aria-label', t('xf.text'));
+  row.appendChild(label);
+  row.appendChild(input);
+  body.appendChild(row);
+  openModal({
+    title: t('info.title'),
+    body,
+    actions: [
+      { label: t('ui.cancel') },
+      {
+        label: t('ui.ok'),
+        kind: 'primary',
+        id: 'info-brick-ok',
+        onClick: () => {
+          const text = input.value;
+          rememberInfoBrickText(text);
+          placeObject(2, 26, cx, cy, {
+            extra: writeExtra(2, 26, { text }, ''),
+            mouseX: opts.mouseX,
+            skipInfoPrompt: true,
+          });
+          return true;
+        },
+      },
+    ],
+  });
+  requestAnimationFrame(() => {
+    try { input.focus(); input.select(); } catch { /* ignore */ }
+  });
+}
+
 function placeObject(cat, code, cx, cy, opts = {}) {
   const lv = state.level;
   if (!isValidPlaceableObject(cat, code)) {
@@ -8744,6 +8804,10 @@ function placeObject(cat, code, cx, cy, opts = {}) {
   const conflict = placementConflict(lv.items, cat, code, targetCx, targetCy);
   if (conflict) {
     if (!opts.quiet) toast(t(conflict), true);
+    return null;
+  }
+  if (cat === 2 && code === 26 && !opts.skipInfoPrompt) {
+    if (!state.modalOpen) openInfoBrickDialog(cx, cy, { mouseX: opts.mouseX });
     return null;
   }
   const item = lv.addItem({ cat, code, x: sx, y: sy, extra: opts.extra || '', raw: '', dirty: true });
@@ -9695,7 +9759,8 @@ canvas.addEventListener('pointermove', (e) => {
     }
   } else if (state.stroke && state.tool.kind === 'block') {
     paintCell(cx, cy, state.tool.id);
-  } else if (state.tool.kind === 'object' && (e.buttons & 1) && !e.altKey
+  } else if (state.tool.kind === 'object' && (e.buttons & 1) && !e.altKey && !state.modalOpen
+    && !(state.tool.cat === 2 && state.tool.code === 26)
     && !(state.tool.cat === 0 && (isStepToolCode(state.tool.code) || state.tool.code === 49))) {
     const drag = beginObjectDrag(e.pointerId);
     placeObject(state.tool.cat, state.tool.code, cx, cy, {
