@@ -9,10 +9,11 @@ import {
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
+import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, isValidPlaceableObject, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
+import { shouldCommitTouchIntent } from '../js/touch.js';
 import { AUTOPAIR_GROUPS, AUTOPAIR_CHECKS, autopairCheckFor, autopairChoiceValid, autopairPlan } from '../js/autopair.js';
 import { lightBitForItem, normalizeLightString, toggleLightBitInString, countLitBits, EXTRA_LIGHT_BITS } from '../js/lighting.js';
 import {
@@ -449,6 +450,75 @@ test('调色板分页布局遵循 GM82 前端（6x4、标记含首格 PASSAGE �
   const bonus = matrix(3);
   assert.deepEqual(bonus[0], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 19, 20, 21, 22, 23, 24, 13, 14, 15, 16, 17, 18]);
   assert.deepEqual(bonus[1], [25, 26, 27, ...fill(21, () => null)]);
+});
+
+test('物品分类调色板摊平为同一页，原分页处保留分隔并去掉页尾空槽', () => {
+  const tag = (slot) => (slot === null ? null
+    : slot.kind === 'separator' ? 'SEP'
+      : slot.kind === 'pipe' ? 'PIPE'
+        : slot.bridgeType !== undefined ? '25/' + slot.bridgeType : slot.code);
+  const flat = (cat) => paletteSlots(cat).map(tag);
+  const fill = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+
+  const enemies = flat(0);
+  assert.equal(enemies.length, 51);
+  assert.deepEqual(enemies.slice(0, 24), fill(24, (i) => i + 1));
+  assert.equal(enemies[24], 'SEP');
+  assert.deepEqual(enemies.slice(25, 49), fill(24, (i) => i + 25));
+  assert.equal(enemies[49], 'SEP');
+  assert.equal(enemies[50], 49);
+
+  const scenery = flat(1);
+  assert.equal(scenery.length, 47);
+  assert.equal(scenery[24], 'SEP');
+  assert.deepEqual(scenery.slice(25), fill(22, (i) => i + 25));
+
+  const marks = flat(2);
+  assert.equal(marks.length, 24);
+  assert.equal(marks.includes('SEP'), false);
+  assert.equal(marks[17], null);
+  assert.deepEqual(marks.slice(18), ['25/0', '25/1', '25/2', '25/3', '25/4', '25/5']);
+
+  const bonus = flat(3);
+  assert.equal(bonus.length, 28);
+  assert.equal(bonus[24], 'SEP');
+  assert.deepEqual(bonus.slice(25), [25, 26, 27]);
+  assert.deepEqual(flat(9), []);
+});
+
+test('地形调色板摊平为同一页，保留页内空格、去掉页尾空格并加分隔', () => {
+  const flat = paletteBlockSlots([[1, 2, 0], [0, 3, 0], [0, 0, 0]]);
+  assert.deepEqual(flat.map((slot) => (slot && slot.kind === 'separator' ? 'SEP' : slot)), [1, 2, 'SEP', 0, 3]);
+  assert.deepEqual(paletteBlockSlots([]), []);
+  assert.deepEqual(paletteBlockSlots(null), []);
+});
+
+test('触摸单指操作延迟确认，双指捏合时不落子', () => {
+  const intent = { x: 100, y: 100 };
+  assert.equal(shouldCommitTouchIntent(null, { pointerCount: 1, ended: true }), false);
+  // 两指落下后，即使抬手结束也不提交
+  assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 2, ended: true }), false);
+  assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 2, x: 300, y: 300 }), false);
+  // 单指小幅移动仍等待，超过阈值才开始拖动；单指点按在抬起时提交
+  assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 1, x: 104, y: 104 }), false);
+  assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 1, x: 110, y: 100 }), true);
+  assert.equal(shouldCommitTouchIntent(intent, { pointerCount: 1, ended: true }), true);
+});
+
+test('调色板图标采用统一比例，仅超过基准的大物件单独缩小', () => {
+  const box = 38;
+  const scale32 = paletteIconScale(32, 32, box);
+  const scaleTall = paletteIconScale(32, 47, box);
+  const scaleMax = paletteIconScale(PALETTE_ICON_REFERENCE, PALETTE_ICON_REFERENCE, box);
+  assert.equal(scale32, box / PALETTE_ICON_REFERENCE);
+  assert.equal(scaleTall, scale32);
+  assert.equal(scaleMax, scale32);
+  // 超过基准的物件（如大城堡 315x352）单独缩小到可用区域内
+  const big = paletteIconScale(315, 352, box);
+  assert.equal(big, box / 352);
+  assert.ok(big < scale32);
+  // 宽物件同样受宽度约束
+  assert.equal(paletteIconScale(142, 32, box), box / 142);
 });
 
 test('调色板 6x4 布局与 GM82 光照图标位置一致', () => {

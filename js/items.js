@@ -139,6 +139,18 @@ export function iconFor(cat, code, opts = {}) {
   return null;
 }
 
+/** 调色板物品图标的统一基准尺寸（世界像素）：内容最大边不超过该值时共用同一缩放。 */
+export const PALETTE_ICON_REFERENCE = 64;
+
+/**
+ * 计算调色板图标缩放：默认按统一基准比例绘制，只有内容大于基准的大物件
+ * （如景物大城堡）才单独缩小到格子内。contentBox 为图标可用区域（CSS 像素）。
+ */
+export function paletteIconScale(bw, bh, contentBox) {
+  const largest = Math.max(1, Number(bw) || 0, Number(bh) || 0);
+  return contentBox / Math.max(PALETTE_ICON_REFERENCE, largest);
+}
+
 /** 调色板可用编号 */
 export function paletteCodes(cat) {
   const M = globalThis.SMWP_MANIFEST || {};
@@ -221,6 +233,33 @@ export function palettePages(cat) {
     return [pad(page0.map((code) => obj(3, code))), pad(page1.map((code) => obj(3, code)))];
   }
   return [];
+}
+
+/** 把原 GM82 分页摊平到一页：去掉页尾对齐空槽，原分页之间插入分隔项。 */
+function flattenPalettePages(pages, isEmpty) {
+  const out = [];
+  for (const page of pages) {
+    const slots = page.slice();
+    while (slots.length && isEmpty(slots[slots.length - 1])) slots.pop();
+    if (!slots.length) continue;
+    if (out.length) out.push({ kind: 'separator' });
+    out.push(...slots);
+  }
+  return out;
+}
+
+/**
+ * Web 调色板展示布局：物品分类不再分页，把 palettePages 的各页摊平到一页。
+ * 每页末尾用于对齐的空槽不显示，原分页之间插入 { kind: 'separator' } 分隔项；
+ * 页内有意保留的空槽（如标记第 3 行第 6 格）保持为空。
+ */
+export function paletteSlots(cat) {
+  return flattenPalettePages(palettePages(cat), (slot) => slot === null);
+}
+
+/** 地形调色板同样摊平到一页；0 是原分页中的空格。 */
+export function paletteBlockSlots(blockPages) {
+  return flattenPalettePages(blockPages || [], (slot) => !slot);
 }
 
 /**

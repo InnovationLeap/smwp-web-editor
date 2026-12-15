@@ -224,9 +224,6 @@ aside {
 }
 
 .panel-head { padding: 8px; border-bottom: 1px solid var(--line-soft); flex: 0 0 auto; }
-.pages { display: flex; gap: 4px; margin-bottom: 6px; }
-.pages button { flex: 1; padding: 3px 0; font-size: 11px; color: var(--muted); }
-.pages button.active { color: var(--accent); border-color: var(--accent); }
 .palette-info { color: var(--muted); font-size: 11px; min-height: 16px; }
 
 .palette {
@@ -273,6 +270,12 @@ aside {
   border-radius: 3px;
 }
 .palette .cell .empty { font: 11px/1 var(--mono); color: var(--muted); }
+.palette .palette-separator {
+  grid-column: 1 / -1;
+  height: 0;
+  margin: 2px 0;
+  border-top: 1px solid var(--line);
+}
 
 /* 地形页：与 SMWP 编辑器一致，12 列 x 7 行 = 84 格（空格保留） */
 .palette.blocks-grid {
@@ -754,7 +757,7 @@ aside {
   .group.mobile-only { display: flex; }
   #btn-save-plain, #btn-json, #btn-panorama, #btn-eraser,
   #btn-undo, #btn-redo, #btn-fit,
-  #zoom-label, .chk { display: none; }
+  #zoom-label, #topbar .chk { display: none; }
   .group.edit-actions { display: none; }
   #btn-open > span, #btn-save > span,
   #btn-palette > span, #btn-props > span { display: none; }
@@ -784,7 +787,9 @@ aside {
   #topbar { gap: 6px; padding: 0 8px; }
   .group { gap: 4px; }
   .group button { padding: 5px 7px; }
-  .chk span { display: none; }
+  #topbar .chk span { display: none; }
+  #right .chk { white-space: normal; align-items: flex-start; }
+  #right .chk input { margin-top: 2px; }
   main {
     grid-template-columns: minmax(0, 1fr);
     height: calc(100vh - 48px);

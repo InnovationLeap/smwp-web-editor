@@ -11,7 +11,7 @@ import {
   pipeEditorPos, pipeStoredY, sortedPassages,
 } from './level.js';
 import {
-  palettePages, iconFor, itemName, codeLabel, toEditor, toStored,
+  paletteSlots, paletteBlockSlots, paletteIconScale, iconFor, itemName, codeLabel, toEditor, toStored,
   extraFields, readExtra, writeExtra, isValidPlaceableObject, setObjectOffsetCorrection,
 } from './items.js';
 import { t, setLang, getLang, initLang, applyStatic } from './i18n.js';
@@ -24,6 +24,7 @@ import {
   KEY_ACTIONS, makeDefaultBindings, eventToBinding, bindingLabel, findBindingConflict,
   reservedReason, normalizeBindings, listBindingConflicts,
 } from './keyconfig.js';
+import { shouldCommitTouchIntent } from './touch.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const MANIFEST = window.SMWP_MANIFEST || { banks: {}, blockCells: {}, blockPages: [], names: {} };
@@ -68,8 +69,6 @@ const state = {
   tool: { kind: 'block', id: 1 },
   toolBeforeEraser: null,
   eraserCell: null,
-  page: 0,
-  palettePage: { 0: 0, 1: 0, 2: 0, 3: 0 },
   selected: null,
   view: { x: 0, y: 0, scale: 1 },
   hover: { cx: -1, cy: -1 },
@@ -126,6 +125,7 @@ const state = {
   spaceDown: false,
   panMode: false,
   touchPointers: new Map(),
+  touchIntent: null,
   pinch: null,
   pendingClick: null,
   lastPointerDown: null,
@@ -1138,7 +1138,6 @@ function toggleImitatorMode() {
     const b = currentImitatorBlock();
     state.tool = { kind: 'block', id: b };
     state.lastBlockId = b;
-    state.page = pageOfBlock(b);
     markToolSelected();
     toast(t('imitator.off'));
   } else {
@@ -1648,7 +1647,6 @@ async function loadBytes(bytes, name, { fileHandle = null } = {}) {
     state.selected = null;
     state.undo = [];
     state.redo = [];
-    state.page = 0;
     state.tool = { kind: 'block', id: 1 };
     state.hover = { cx: -1, cy: -1 };
     state.lastPointerDown = null;
@@ -1712,7 +1710,6 @@ function newLevel() {
     state.selected = null;
     state.undo = [];
     state.redo = [];
-    state.page = 0;
     state.tool = { kind: 'block', id: 1 };
     state.lastPointerDown = null;
     state.suppressClick = false;
@@ -2638,14 +2635,12 @@ function selectBridgeTool(type) {
 function renderPalette() {
   updateEraserButtons();
   const palette = $('#palette');
-  const pages = $('#block-pages');
   palette.innerHTML = '';
-  pages.innerHTML = '';
   const activeTab = document.querySelector('#palette-tabs button.active');
   const catKey = activeTab ? activeTab.dataset.cat : 'block';
 
   if (catKey === 'block') {
-    // 与 SMWP 编辑器一致：每页 12 列 x 7 行、共 84 格，空格保留（global.blocks_palette 原样）
+    // 保持 12 列与 GM82 分页顺序；Web 版不再分页，原分页之间用分隔线隔开。
     palette.classList.remove('gm-grid');
     palette.style.removeProperty('--gm-cell');
     palette.classList.add('blocks-grid');
@@ -2653,18 +2648,18 @@ function renderPalette() {
     const avail = (palette.clientWidth || 290) - 16 - gap * 11;
     const cellSize = Math.max(16, Math.floor(avail / 12));
     palette.style.setProperty('--block-cell', `${cellSize}px`);
-    pages.style.display = 'flex';
-    for (let p = 0; p < MANIFEST.blockPages.length; p++) {
-      const b = document.createElement('button');
-      b.textContent = `${p + 1}`;
-      b.className = p === state.page ? 'active' : '';
-      b.onclick = () => { state.page = p; renderPalette(); };
-      pages.appendChild(b);
-    }
-    const pageText = t('palette.page', { page: state.page + 1, pages: MANIFEST.blockPages.length });
-    $('#palette-info').textContent = `${pageText} · ${t('palette.blockHint')}`;
-    const ids = MANIFEST.blockPages[state.page] || [];
-    for (const id of ids) {
+    $('#palette-info').textContent = t('palette.blockHint');
+    const slots = paletteBlockSlots(MANIFEST.blockPages);
+    for (const slot of slots) {
+      if (slot && slot.kind === 'separator') {
+        const sep = document.createElement('div');
+        sep.className = 'palette-separator';
+        sep.setAttribute('role', 'separator');
+        sep.setAttribute('aria-hidden', 'true');
+        palette.appendChild(sep);
+        continue;
+      }
+      const id = slot;
       if (!id) {
         const slot = document.createElement('div');
         slot.className = 'slot';
@@ -2702,7 +2697,6 @@ function renderPalette() {
     return;
   }
 
-  pages.style.display = 'none';
   palette.classList.remove('blocks-grid');
   palette.style.removeProperty('--block-cell');
   palette.classList.add('gm-grid');
@@ -2712,48 +2706,28 @@ function renderPalette() {
   palette.style.setProperty('--gm-cell', cellSize + 'px');
 
   const cat = Number(catKey);
-  const gridPages = palettePages(cat);
-  const totalPages = Math.max(1, gridPages.length);
-  const pageIndex = Math.min(totalPages - 1, Math.max(0, state.palettePage[cat] | 0));
-  state.palettePage[cat] = pageIndex;
-  if (totalPages > 1) {
-    pages.style.display = 'flex';
-    const addPageBtn = (label, target, opts) => {
-      opts = opts || {};
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = label;
-      if (opts.active) b.className = 'active';
-      if (opts.disabled) b.disabled = true;
-      if (opts.aria) b.setAttribute('aria-label', opts.aria);
-      b.onclick = () => {
-        if (opts.disabled) return;
-        state.palettePage[cat] = target;
-        renderPalette();
-      };
-      pages.appendChild(b);
-    };
-    addPageBtn('‹', pageIndex - 1, { disabled: pageIndex === 0, aria: t('palette.prev') });
-    for (let p = 0; p < totalPages; p++) addPageBtn(String(p + 1), p, { active: p === pageIndex });
-    addPageBtn('›', pageIndex + 1, { disabled: pageIndex === totalPages - 1, aria: t('palette.next') });
-  } else {
-    pages.style.display = 'none';
-  }
+  // Web 版物品分类不再分页：全部分类内物品显示在同一页，原分页之间用分隔线隔开。
   let paletteHint;
   if (cat === 2) paletteHint = t(state.tool.kind === 'pipe' ? 'palette.pipeHint' : 'palette.markHint');
   else paletteHint = t('palette.objHint', { cat: catLabel(cat) });
-  $('#palette-info').textContent = totalPages > 1
-    ? t('palette.page', { page: pageIndex + 1, pages: totalPages }) + ' · ' + paletteHint
-    : paletteHint;
+  $('#palette-info').textContent = paletteHint;
 
   const lightStr = getLightString();
   const bridgeStyle = currentBridgeStyle();
-  const slots = gridPages[pageIndex] || [];
+  const slots = paletteSlots(cat);
   for (const slot of slots) {
     if (!slot) {
       const spare = document.createElement('div');
       spare.className = 'slot';
       palette.appendChild(spare);
+      continue;
+    }
+    if (slot.kind === 'separator') {
+      const sep = document.createElement('div');
+      sep.className = 'palette-separator';
+      sep.setAttribute('role', 'separator');
+      sep.setAttribute('aria-hidden', 'true');
+      palette.appendChild(sep);
       continue;
     }
     if (slot.kind === 'pipe') {
@@ -2803,7 +2777,7 @@ function renderPalette() {
           // 按当前格子尺寸缩放：背景定位区域是 padding-box（cellSize - 2）
           const inner = cellSize - 2;
           const iconBox = Math.max(14, Math.min(44, cellSize - 4));
-          const scale = Math.min(iconBox / bw, iconBox / bh);
+          const scale = paletteIconScale(bw, bh, iconBox);
           cell.style.backgroundImage = `url("${SPRITE_BASE}${icon.bank}/${icon.frame}.png")`;
           cell.style.backgroundSize = `${size[0] * scale}px ${size[1] * scale}px`;
           cell.style.backgroundPosition =
@@ -7593,17 +7567,10 @@ function pickAt(cx, cy) {
     }
     state.tool = { kind: 'block', id };
     markToolSelected();
-    state.page = pageOfBlock(id);
     renderPalette();
       updateStatus(t('toast.pickedBlock', { label: blockDisplayName(id) }));
     closeDrawersOnMobile();
   }
-}
-
-function pageOfBlock(id) {
-  const pages = MANIFEST.blockPages || [];
-  for (let p = 0; p < pages.length; p++) if (pages[p].includes(id)) return p;
-  return 0;
 }
 
 function pinchSnapshot() {
@@ -7918,15 +7885,37 @@ function scheduleClickEdit(action, cx, cy) {
   state.pendingClick = pending;
 }
 
-canvas.addEventListener('pointerdown', (e) => {
+function commitTouchIntent() {
+  const intent = state.touchIntent;
+  if (!intent) return false;
+  state.touchIntent = null;
+  if (!state.touchPointers.has(intent.pointerId) || state.touchPointers.size !== 1) return false;
+  state.mouseWorld = { x: intent.world.x, y: intent.world.y };
+  onCanvasPointerDown({
+    pointerId: intent.pointerId,
+    pointerType: 'touch',
+    clientX: intent.x,
+    clientY: intent.y,
+    button: 0,
+    altKey: intent.altKey,
+    __touchReplay: true,
+  });
+  return true;
+}
+
+function onCanvasPointerDown(e) {
   if (!state.level) return;
-  if (e.pointerType === 'touch') {
-    if (state.touchPointers.size === 0) state.touchGestureSuppressed = false;
+  if (e.pointerType === 'touch' && !e.__touchReplay) {
+    if (state.touchPointers.size === 0) {
+      state.touchGestureSuppressed = false;
+      state.touchIntent = null;
+    }
     state.touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (state.touchPointers.size >= 2) {
       cancelPendingClick();
       cancelRegionDrag();
       finishAutopairDrag();
+      state.touchIntent = null;
       state.lastPointerDown = null;
       state.touchGestureSuppressed = true;
       state.pointerDown = false;
@@ -7955,6 +7944,19 @@ canvas.addEventListener('pointerdown', (e) => {
     if (e.button === 0 || e.pointerType === 'touch') state.pointerDown = true;
     state.panning = { x: e.clientX, y: e.clientY, vx: state.view.x, vy: state.view.y };
     canvas.classList.add('panning');
+    return;
+  }
+  if (e.pointerType === 'touch' && !e.__touchReplay) {
+    // 单指触碰先不落子：确认不是双指缩放后再执行
+    state.touchIntent = {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      cx,
+      cy,
+      world: { x: world.x, y: world.y },
+      altKey: e.altKey,
+    };
     return;
   }
   if (e.button === 0) {
@@ -8042,7 +8044,8 @@ canvas.addEventListener('pointerdown', (e) => {
     if (state.panMode) return;
     handleRightClick(cx, cy);
   }
-});
+}
+canvas.addEventListener('pointerdown', onCanvasPointerDown);
 
 canvas.addEventListener('pointermove', (e) => {
   if (!state.level) return;
@@ -8067,6 +8070,14 @@ canvas.addEventListener('pointermove', (e) => {
   }
   if (state.pinch) return;
   if (e.pointerType === 'touch' && state.touchGestureSuppressed) return;
+  if (e.pointerType === 'touch' && state.touchIntent && state.touchIntent.pointerId === e.pointerId) {
+    if (!shouldCommitTouchIntent(state.touchIntent, {
+      pointerCount: state.touchPointers.size,
+      x: e.clientX,
+      y: e.clientY,
+    })) return;
+    if (!commitTouchIntent()) return;
+  }
   if (state.selection.active) { selectionPointerMove(e); return; }
   if (state.itemDrag) { updateItemDrag(e); return; }
   if (state.panning) {
@@ -8139,6 +8150,7 @@ function endPointer(e) {
     if (state.touchPointers.size === 0) {
       state.touchGestureSuppressed = false;
       state.pointerDown = false;
+      state.touchIntent = null;
     }
   } else if (!e || e.pointerType !== 'touch') {
     state.pointerDown = false;
@@ -8169,6 +8181,13 @@ function endPointer(e) {
 }
 
 canvas.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'touch' && state.touchIntent && state.touchIntent.pointerId === e.pointerId) {
+    if (shouldCommitTouchIntent(state.touchIntent, { pointerCount: state.touchPointers.size, ended: true })) {
+      commitTouchIntent();
+    } else {
+      state.touchIntent = null;
+    }
+  }
   if (state.regionDrag) {
     if (e.pointerType === 'touch') {
       state.touchPointers.delete(e.pointerId);
@@ -8193,7 +8212,12 @@ canvas.addEventListener('pointerup', (e) => {
   }
   endPointer(e);
 });
-canvas.addEventListener('pointercancel', (e) => { cancelRegionDrag(); cancelPendingClick(); endPointer(e); });
+canvas.addEventListener('pointercancel', (e) => {
+  if (e && e.pointerType === 'touch' && state.touchIntent && state.touchIntent.pointerId === e.pointerId) state.touchIntent = null;
+  cancelRegionDrag();
+  cancelPendingClick();
+  endPointer(e);
+});
 
 canvas.addEventListener('pointerleave', () => {
   state.hover = { cx: -1, cy: -1 };
