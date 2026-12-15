@@ -109,7 +109,7 @@ img/               SMWP 图标与 favicon
 - 水位：F10 或「设置水位…」按 tile 设置（floor(tile×32−16)，范围 0..999999）；+/-（主键盘/小键盘）与 Shift+↑/↓ 每次 ±4px（连续调整合并为一次撤销）；画布按水位绘制 0.4 alpha 水面/岩浆预览（编辑器设置可关），与流体自动参数 T1/T2 相互独立。
 - 颜色辅助与快捷变体：编辑器设置「颜色辅助模式」让开关砖/阴阳砖显示 8 色及辅助字母帧；Alt+滚轮（画布）或鼠标悬停调色板时滚轮切换当前工具变体（方向/龟壳/相位/花瓣探照灯/半开放/桥样式/颜色/半实心/流体类型），中键单击在方块↔模仿者间互切（工具为 28/29 时在 TYPE A↔B 间互切，中键拖动仍是平移）；提示与属性面板同步。选中带变体的工具后，左侧物品库上方还会显示类型选择器（龟壳类型、地刺方向、喷火枪相位、颜色等）；移动端无需滚轮，选择后调色板图标即时更新，点「完成」收起物品库。龟壳、地刺、喷火枪等 GM82 使用独立精灵的敌人已按当前类型绘制图标（此前缺失的龟壳等图标现在可见）；游鱼区域 40 / 飞鱼区域 41 的物品库预览按 GM82 绘制水面渐变、水面精灵与三条鱼的残影轨迹；金乌龟 38 的物品库预览使用 GM82 的干净独立帧 `s_troopagold`，避免旧 bank 残影使图标偏小偏位。
 - 层级与动态背景：编辑器画布按 GM8 depth 分层（景物/模仿者 → 方块 → 管道 → 敌人/标记/奖励 → SOLID/SEALER/LEDGE 置顶）；背景 4/29 逐帧模拟云漂移与随水位淡入淡出，全景图导出保持静态。
-- ObjOffset：编辑器设置可切换对象坐标补正（默认 YES）；NO 模式不套用偏移表、不写入关卡文件，需与关卡制作时的设置手动匹配。
+- ObjOffset：编辑器设置可切换对象坐标补正（默认 YES）；NO 模式不套用偏移表、不写入关卡文件，需与关卡制作时的设置手动匹配。YES 模式按 GM82 的所见即所得位置绘制物件：倒向食人花 7/9/45/47 的精灵分别额外下移 18/19px（绘制偏移与坐标补正表分开，见 `js/items.js` 的 `editorWysiwygShift`；放置预览与全景图同规则）。摆放时 6/7/8/9/23/44/45/46/47（正向/倒向食人花、石盾）按 GM82 的方式吸附到最近的纵向网格线：鼠标在格右半时落点 x 在该格右边线（存档 x 为 32 的倍数），左半时在左边线，悬停预览与落点占用格同步移动（`placementEditorPos`）；其余物件仍落在格左上角。
 - 同格占位：敌人同格只允许一个（探照灯 20 / 金飞龟 39 多轨例外），且敌人与奖励不能同格；景物同格一个，模仿者（42）可叠在其它景物上但同格不能有两个；奖励同格一个；标记异种可叠放、同编号不重复，LEVEL END(17) 独占一格；冲突时不落子并提示，旧档已有的异常叠放仍可正常读取/编辑。
 - 右键删除：按当前工具类别执行（敌人/景物/标记/奖励/通道）；方块工具擦除方块并联动删除同格 SOLID(218)/SEALER(222)；标记支持实心↔封顶互删、TYPE A↔B 互删、新运输桥清理旧档桥标记；鱼/流体控制(type=2)/镜头控制可右键尾端手柄删除整块；通道删除后编号自动重排。
 - 实心显隐：顶栏与编辑器设置提供「实心」开关（不绑定 F5），关闭后隐藏 218/222/231 并在画布左上显示 INVISIBLE SOLID；选择 SOLID/SEALER/LEDGE 工具自动恢复显示，偏好写入 localStorage。
@@ -211,7 +211,7 @@ python tools/build_manifest.py
 | Base62 坐标 | `scripts/transA.gml` / `transB.gml` | `decodeCoord` / `encodeCoord` |
 | 0/1/2/3 类物件 | `Save_Script_Enemy.gml` / `Save_Script_Rest.gml` | `parseItemLine` / `encodeItemLine` |
 | 4 类通道连接 | `Save_Script_Passage.gml` / `ed_place_passage.gml` / `ed_passage_reindex.gml` | 四步向导、`pipeEditorPos`/`pipeStoredY`/`sortedPassages`、19 字符行 |
-| 编辑器坐标补正 | `Load_Script_Masta.gml` 与保存脚本的 `objectoffset=0` 分支 | `js/items.js` 的 `OFFSETS` / `toEditor` / `toStored` |
+| 编辑器坐标补正 | `Load_Script_Masta.gml` 与保存脚本的 `objectoffset=0` 分支 | `js/items.js` 的 `OFFSETS` / `toEditor` / `toStored`；ObjOffset=YES 的绘制额外位移 `editorWysiwygShift`（`o_edenemyblock.gml` Draw 的 7/9/45/47）与摆放吸附 `placementEditorPos`（`o_edmain.gml` 3000–3053 的 6/7/8/9/23/44/45/46/47），测试逐项核对 0–3 类编号与吸附公式 |
 | 关卡尺寸调整 | `o_edmain.gml` F7 / `ed_resize_level.gml` | `resizeLevel` + F7 向导（整关快照撤销） |
 | 尾部 `key=value` | `Save_Script_Main.gml` | 按原顺序保留，改过的行重写 |
 | 背景图层 | `background_table_init.gml` / `background_show.gml` | `js/manifest.js` 的 `bgTable` + `drawBackground` |

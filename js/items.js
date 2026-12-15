@@ -45,6 +45,44 @@ export function loadOffset(cat, code) {
   return table[code] || [0, 0];
 }
 
+/**
+ * GM82 编辑器在 ObjOffset = YES（所见即所得）下绘制物件时的额外位移。
+ * 来源：o_edenemyblock.gml 的 Draw 事件 —— 倒向食人花 7 画在 y+32+18，
+ * 9/45/47 画在 y+32+19；其余物件与 ObjOffset = NO 时都没有额外位移。
+ * 注意：这是绘制偏移，不是坐标补正（OFFSETS）；调色板图标不走这里。
+ */
+export function editorWysiwygShift(cat, code) {
+  if (cat !== 0) return [0, 0];
+  if (code === 7) return [0, 18];
+  if (code === 9 || code === 45 || code === 47) return [0, 19];
+  return [0, 0];
+}
+
+/** ObjOffset=YES 时 GM82 摆放时会吸附到最近纵向网格线的敌人编号（o_edmain.gml 3000–3053） */
+const WYSIWYG_SNAP_ENEMIES = new Set([6, 7, 8, 9, 23, 44, 45, 46, 47]);
+
+export function isWysiwygGridSnapItem(cat, code) {
+  return cat === 0 && WYSIWYG_SNAP_ENEMIES.has(code);
+}
+
+/**
+ * 在格子 (cx, cy) 上点击摆放物件时的编辑器坐标。
+ * GM82 在 ObjOffset=YES 且物件为 6/7/8/9/23/44/45/46/47 时，
+ * 落点 editorX = floor((mouseX - 16) / 32) * 32 + 16、editorY = cy * 32；
+ * 即鼠标在格右半时 item 的 x 落在该格右边线（存档 x 为 32 的倍数），左半时落在左边线。
+ * 没有指针细坐标（程序化落点）时按右边界处理。其余情况仍为格左上角。
+ */
+export function placementEditorPos(cat, code, cx, cy, mouseWorldX, objOffsetOn) {
+  const cellX = cx * 32;
+  const cellY = cy * 32;
+  if (!objOffsetOn || !isWysiwygGridSnapItem(cat, code)) return [cellX, cellY];
+  if (Number.isFinite(mouseWorldX)) {
+    const local = mouseWorldX - Math.floor(mouseWorldX / 32) * 32;
+    return [local < 16 ? cellX - 16 : cellX + 16, cellY];
+  }
+  return [cellX + 16, cellY];
+}
+
 /** SET-06 ObjOffset（GM8 Game Config）：true = YES 套用坐标补正（默认），false = NO 不补正 */
 let objectOffsetCorrected = true;
 

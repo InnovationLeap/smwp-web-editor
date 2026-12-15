@@ -9,7 +9,7 @@ import {
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, setObjectOffsetCorrection, isObjectOffsetCorrected } from '../js/items.js';
+import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, setObjectOffsetCorrection, isObjectOffsetCorrected, editorWysiwygShift, isWysiwygGridSnapItem, placementEditorPos } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
@@ -124,6 +124,90 @@ test('物件坐标补正与参数读写', () => {
     bgmChange: 1, bgmId: 0, bgpChange: 0, bgpId: 0, linked: 0, waterHeight: 64,
     weatherChange: 0, rainy: 0, fallingstars: 0, snowy: 0, thunder: 0, windy: 0, darkness: 0, brightness: 0,
   });
+});
+
+test('编辑器坐标补正表与 GM82 Load/Save 脚本逐项一致（含石盾 023）', () => {
+  // 逐项来源：Load_Script_Masta.gml / Save_Script_Enemy.gml / Save_Script_Rest.gml 的 objectoffset=0 分支
+  const enemy = {
+    1: [16, 16], 31: [16, 16], 32: [16, 16],
+    2: [14, 14], 3: [14, 14], 34: [14, 14], 38: [14, 14],
+    4: [15, 17], 33: [15, 17], 35: [15, 17],
+    5: [17, 15], 25: [17, 18],
+    10: [15, 8], 48: [15, 8],
+    12: [16, 17], 13: [16, 17], 14: [16, 17], 15: [16, 17],
+    19: [17, 10], 27: [17, 10],
+    21: [14, 0],
+    6: [16, 0], 8: [16, 0], 9: [16, 0], 23: [16, 0], 44: [16, 0], 45: [16, 0], 46: [16, 0], 47: [16, 0],
+    7: [16, -1],
+  };
+  const scenery = { 19: [-1, 0], 20: [-1, 0], 21: [-1, 0] };
+  const mark = { 17: [-32, 0], 19: [16, 32] };
+  const cases = [];
+  for (let code = 1; code <= 49; code++) cases.push([0, code, enemy[code] || [0, 0]]);
+  for (let code = 1; code <= 46; code++) cases.push([1, code, scenery[code] || [0, 0]]);
+  for (let code = 1; code <= 34; code++) cases.push([2, code, mark[code] || [0, 0]]);
+  for (const [cat, code, [dx, dy]] of cases) {
+    assert.deepEqual(toEditor(cat, code, 1000, 1000), [1000 - dx, 1000 - dy], `补正 ${cat}-${code}`);
+    assert.deepEqual(toStored(cat, code, 1000 - dx, 1000 - dy), [1000, 1000], `回写 ${cat}-${code}`);
+    const [sx, sy] = toStored(cat, code, 640, 320);
+    assert.deepEqual(toEditor(cat, code, sx, sy), [640, 320], `网格往返 ${cat}-${code}`);
+    assert.ok(isValidObjectPlacement(cat, code, 640, 320), `落点 ${cat}-${code}`);
+  }
+  // 石盾 023：补正 [16,0]；编辑器格 (10,5) -> 存档 (336,160)
+  assert.deepEqual(toStored(0, 23, 320, 160), [336, 160]);
+  assert.deepEqual(toEditor(0, 23, 336, 160), [320, 160]);
+});
+
+test('ObjOffset=YES 的编辑器绘制位移仅作用于倒向食人花 7/9/45/47', () => {
+  assert.deepEqual(editorWysiwygShift(0, 7), [0, 18]);
+  for (const code of [9, 45, 47]) assert.deepEqual(editorWysiwygShift(0, code), [0, 19]);
+  for (const [cat, code] of [[0, 23], [0, 1], [0, 6], [0, 43], [0, 49], [1, 23], [2, 17], [3, 1]]) {
+    assert.deepEqual(editorWysiwygShift(cat, code), [0, 0], `${cat}-${code}`);
+  }
+});
+
+test('ObjOffset=YES 摆放：6/7/8/9/23/44/45/46/47 按鼠标半格吸附到网格线（GM82 o_edmain）', () => {
+  const snapCodes = [6, 7, 8, 9, 23, 44, 45, 46, 47];
+  const cx = 5;
+  const cy = 4;
+  for (const code of snapCodes) {
+    assert.equal(isWysiwygGridSnapItem(0, code), true);
+    for (const local of [0, 1, 7, 15, 15.5]) {
+      assert.deepEqual(placementEditorPos(0, code, cx, cy, cx * 32 + local, true), [cx * 32 - 16, cy * 32], `左半 ${code} ${local}`);
+    }
+    for (const local of [16, 17, 24, 31, 31.5]) {
+      assert.deepEqual(placementEditorPos(0, code, cx, cy, cx * 32 + local, true), [cx * 32 + 16, cy * 32], `右半 ${code} ${local}`);
+    }
+    // 与 GM82 原始公式 floor((mouse_x-16)/32)*32+16 逐点一致
+    for (let local = 0; local < 32; local += 0.5) {
+      const mouseX = cx * 32 + local;
+      const gmX = Math.floor((mouseX - 16) / 32) * 32 + 16;
+      const [ex] = placementEditorPos(0, code, cx, cy, mouseX, true);
+      assert.equal(ex, gmX, `${code} local ${local}`);
+    }
+    // 存档 x 落在 32px 网格线上；编辑器坐标仍是可稳定重开的
+    const [exRight] = placementEditorPos(0, code, cx, cy, cx * 32 + 20, true);
+    const [sx] = toStored(0, code, exRight, cy * 32);
+    assert.equal(((sx % 32) + 32) % 32, 0, `${code} 存档 x 在网格线`);
+    assert.deepEqual(toEditor(0, code, sx, toStored(0, code, exRight, cy * 32)[1]), [exRight, cy * 32], `${code} 重开不变`);
+    // 左半格点击时落到相邻左侧格的占用（与 GM82 instance x=32c-16 一致）
+    const [exLeft] = placementEditorPos(0, code, cx, cy, cx * 32 + 3, true);
+    assert.equal(Math.floor(exLeft / 32), cx - 1, `${code} 左半落格`);
+  }
+  // 石盾 023：右半格点击格 (5,4) -> 编辑器 (176,128) -> 存档 (192,128)
+  assert.deepEqual(toStored(0, 23, ...placementEditorPos(0, 23, cx, cy, cx * 32 + 20, true)), [192, 128]);
+  // ObjOffset=NO 不吸附；其他编号/类别不吸附；缺鼠标 x 时取右边界
+  for (const code of [...snapCodes, 1, 17, 43, 49]) {
+    assert.deepEqual(placementEditorPos(0, code, cx, cy, cx * 32 + 20, false), [cx * 32, cy * 32], `${code} 关闭补正`);
+  }
+  for (const code of [1, 3, 17, 20, 22, 35, 37, 39, 43, 49]) {
+    assert.equal(isWysiwygGridSnapItem(0, code), false);
+    assert.deepEqual(placementEditorPos(0, code, cx, cy, cx * 32 + 20, true), [cx * 32, cy * 32], `${code} 不吸附`);
+    assert.deepEqual(placementEditorPos(0, code, cx, cy, cx * 32 + 2, true), [cx * 32, cy * 32], `${code} 不吸附(左)`);
+  }
+  assert.equal(isWysiwygGridSnapItem(1, 23), false);
+  assert.equal(isWysiwygGridSnapItem(2, 23), false);
+  assert.deepEqual(placementEditorPos(0, 23, cx, cy, undefined, true), [cx * 32 + 16, cy * 32]);
 });
 
 test('关卡体检能发现缺起始点', async () => {

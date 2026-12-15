@@ -11,7 +11,7 @@ import {
   pipeEditorPos, pipeStoredY, sortedPassages,
 } from './level.js';
 import {
-  paletteSlots, paletteBlockSlots, paletteIconScale, iconFor, itemName, codeLabel, toEditor, toStored,
+  paletteSlots, paletteBlockSlots, paletteIconScale, iconFor, itemName, codeLabel, toEditor, toStored, editorWysiwygShift, placementEditorPos,
   extraFields, readExtra, writeExtra, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, setObjectOffsetCorrection,
 } from './items.js';
 import { t, tMobile, setLang, getLang, initLang, applyStatic } from './i18n.js';
@@ -2751,10 +2751,9 @@ function drawPanoImitator(item) {
 
 function drawPanoEnemyNormal(item) {
   const [ex, ey] = toEditor(0, item.code, item.x, item.y);
-  let drawY = ey + 32;
-  // GM82 编辑器对倒向食人花（7/9/45/47）的精灵下移
-  if (item.code === 7) drawY += 18;
-  else if (item.code === 9 || item.code === 45 || item.code === 47) drawY += 19;
+  // GM82 编辑器在 ObjOffset=YES 时对倒向食人花（7/9/45/47）的精灵额外下移
+  const shiftY = state.objOffset ? editorWysiwygShift(0, item.code)[1] : 0;
+  let drawY = ey + 32 + shiftY;
   drawPanoSprite('s_enemiesbank', Math.max(0, item.code - 1), ex + 16, drawY);
 }
 
@@ -7335,8 +7334,10 @@ function drawObjectIcon(item, ex, ey, alphaOverride) {
   const img = getImage(icon.bank, icon.frame);
   if (!img || !img.ok) return false;
   const [ox, oy] = BANK_ORIGIN(icon.bank);
-  const dx = ex + icon.ax - ox;
-  const dy = ey + icon.ay - oy;
+  // ObjOffset=YES 时 GM82 画布对倒向食人花额外下移 18/19px（与放置预览、全景图一致）
+  const [shiftX, shiftY] = state.objOffset ? editorWysiwygShift(item.cat, code) : [0, 0];
+  const dx = ex + icon.ax - ox + shiftX;
+  const dy = ey + icon.ay - oy + shiftY;
   const prev = ctx.globalAlpha;
   ctx.globalAlpha = prev * (alphaOverride ?? icon.alpha ?? 1);
   ctx.drawImage(img, dx, dy);
@@ -7610,19 +7611,25 @@ function drawHover(lv) {
     ctx.lineWidth = 1.5 / scale;
     ctx.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
   } else if (state.tool.kind === 'object') {
-    const limitLines = storageLimitGuideLines(state.tool.cat, state.tool.code, cx * CELL, cy * CELL);
+    const [ex, ey] = placementEditorPos(
+      state.tool.cat, state.tool.code, cx, cy,
+      state.mouseWorld ? state.mouseWorld.x : undefined, state.objOffset,
+    );
+    const targetCx = Math.floor(ex / CELL);
+    const targetCy = Math.floor(ey / CELL);
+    const limitLines = storageLimitGuideLines(state.tool.cat, state.tool.code, ex, ey);
     const hoverKey = limitLines.x != null || limitLines.y != null ? `${limitLines.x ?? ''}|${limitLines.y ?? ''}` : '';
-    if (!isValidObjectPlacement(state.tool.cat, state.tool.code, cx * CELL, cy * CELL)) {
+    if (!isValidObjectPlacement(state.tool.cat, state.tool.code, ex, ey)) {
       // 超出 GM8 四字符坐标可保存范围（上/左最多 -999px），显示红框并拒绝落子
       if (hoverKey && state.storageLimitHoverKey !== hoverKey) {
         state.storageLimitHoverKey = hoverKey;
-        triggerStorageLimitWarning(cx, cy);
+        triggerStorageLimitWarning(targetCx, targetCy, state.tool.cat, state.tool.code, ex, ey);
       }
       ctx.fillStyle = 'rgba(224, 96, 96, .22)';
-      ctx.fillRect(cx * CELL, cy * CELL, CELL, CELL);
+      ctx.fillRect(targetCx * CELL, targetCy * CELL, CELL, CELL);
       ctx.strokeStyle = '#e06060';
       ctx.lineWidth = 1.5 / scale;
-      ctx.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
+      ctx.strokeRect(targetCx * CELL + 0.5, targetCy * CELL + 0.5, CELL - 1, CELL - 1);
       return;
     }
     if (state.storageLimitHoverKey) state.storageLimitHoverKey = '';
@@ -7630,7 +7637,6 @@ function drawHover(lv) {
       cat: state.tool.cat, code: state.tool.code, x: 0, y: 0,
       extra: buildToolExtra(state.tool.cat, state.tool.code),
     };
-    const [ex, ey] = [cx * CELL, cy * CELL];
     ctx.globalAlpha = 0.55;
     if (!drawObjectIcon(pseudo, ex, ey, 0.55)) {
       drawPlaceholder(pseudo, ex, ey, 0.55);
@@ -7638,13 +7644,13 @@ function drawHover(lv) {
     ctx.globalAlpha = 1;
     ctx.strokeStyle = colors.accent;
     ctx.lineWidth = 1.5 / scale;
-    ctx.strokeRect(cx * CELL + 0.5, cy * CELL + 0.5, CELL - 1, CELL - 1);
+    ctx.strokeRect(targetCx * CELL + 0.5, targetCy * CELL + 0.5, CELL - 1, CELL - 1);
   }
 }
 
-function triggerStorageLimitWarning(cx, cy, cat = state.tool && state.tool.cat, code = state.tool && state.tool.code) {
+function triggerStorageLimitWarning(cx, cy, cat = state.tool && state.tool.cat, code = state.tool && state.tool.code, editorX = cx * CELL, editorY = cy * CELL) {
   if (cat == null || code == null) return;
-  const lines = storageLimitGuideLines(cat, code, cx * CELL, cy * CELL);
+  const lines = storageLimitGuideLines(cat, code, editorX, editorY);
   if (lines.x == null && lines.y == null) return;
   state.storageLimitWarn = {
     start: nowMs(),
@@ -8682,17 +8688,19 @@ function placeObject(cat, code, cx, cy, opts = {}) {
     if (!opts.quiet) toast(t('toast.jumpturtleTopRow'), true);
     return null;
   }
-  const editorX = cx * CELL;
-  const editorY = cy * CELL;
+  // ObjOffset=YES 时 6/7/8/9/23/44/45/46/47 按 GM82 吸附到最近的纵向网格线（由鼠标在格内的左右半决定）
+  const [editorX, editorY] = placementEditorPos(cat, code, cx, cy, opts.mouseX, state.objOffset);
+  const targetCx = Math.floor(editorX / CELL);
+  const targetCy = Math.floor(editorY / CELL);
   const [sx, sy] = toStored(cat, code, editorX, editorY);
   if (!isValidCoordValue(sx) || !isValidCoordValue(sy)) {
     if (!opts.quiet) {
-      triggerStorageLimitWarning(cx, cy, cat, code);
+      triggerStorageLimitWarning(targetCx, targetCy, cat, code, editorX, editorY);
       toast(t('toast.placeCoordRange', { min: COORD_MIN, max: COORD_MAX }), true);
     }
     return null;
   }
-  const conflict = placementConflict(lv.items, cat, code, cx, cy);
+  const conflict = placementConflict(lv.items, cat, code, targetCx, targetCy);
   if (conflict) {
     if (!opts.quiet) toast(t(conflict), true);
     return null;
@@ -9110,7 +9118,7 @@ function commitPendingClick(pending) {
     paintCell(pending.cx, pending.cy, pending.id);
     if (!state.pointerDown) endStroke();
   } else if (pending.kind === 'object') {
-    placeObject(pending.cat, pending.code, pending.cx, pending.cy, { extra: pending.extra || '' });
+    placeObject(pending.cat, pending.code, pending.cx, pending.cy, { extra: pending.extra || '', mouseX: pending.mouseX });
   }
 }
 
@@ -9526,6 +9534,7 @@ function onCanvasPointerDown(e) {
         else scheduleClickEdit({
           kind: 'object', cat: state.tool.cat, code: state.tool.code,
           extra: buildToolExtra(state.tool.cat, state.tool.code),
+          mouseX: world.x,
         }, cx, cy);
         return;
       }
@@ -9542,6 +9551,7 @@ function onCanvasPointerDown(e) {
       placeObject(state.tool.cat, state.tool.code, cx, cy, {
         batch: drag,
         extra: buildToolExtra(state.tool.cat, state.tool.code),
+        mouseX: world.x,
       });
     }
   } else if (e.button === 2) {
@@ -9651,6 +9661,7 @@ canvas.addEventListener('pointermove', (e) => {
       quiet: true,
       batch: drag,
       extra: buildToolExtra(state.tool.cat, state.tool.code),
+      mouseX: world.x,
     });
   }
 });
