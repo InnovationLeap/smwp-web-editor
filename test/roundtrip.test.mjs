@@ -19,7 +19,7 @@ import { orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue, WIZ
 import { detectMobilePlatform } from '../js/platform.js';
 import { AUTOPAIR_GROUPS, AUTOPAIR_CHECKS, autopairCheckFor, autopairChoiceValid, autopairPlan } from '../js/autopair.js';
 import { lightBitForItem, normalizeLightString, toggleLightBitInString, countLitBits, EXTRA_LIGHT_BITS } from '../js/lighting.js';
-import { easeInOutCubic, interpolateCubic } from '../js/camera.js';
+import { easeInOutCubic, interpolateCubic, snapZoomScale } from '../js/camera.js';
 import {
   KEY_ACTIONS, makeDefaultBindings, eventToBinding, bindingLabel, findBindingConflict,
   reservedReason, normalizeBindings, listBindingConflicts,
@@ -1351,6 +1351,28 @@ test('摆放镜头过渡使用三次缓动插值', () => {
   assert.deepEqual(interpolateCubic({ x: 0, y: 100 }, { x: 200, y: -100 }, 0), { x: 0, y: 100 });
   assert.deepEqual(interpolateCubic({ x: 0, y: 100 }, { x: 200, y: -100 }, 0.5), { x: 100, y: 0 });
   assert.deepEqual(interpolateCubic({ x: 0, y: 100 }, { x: 200, y: -100 }, 1), { x: 200, y: -100 });
+});
+
+test('缩放以 100% 为停靠点：穿越 100% 时精确落在 1', () => {
+  // 放大穿越 100%
+  assert.equal(snapZoomScale(0.97, 1.13), 1);
+  assert.equal(snapZoomScale(0.5, 1.5), 1);
+  assert.equal(snapZoomScale(0.97, 1), 1);
+  // 缩小穿越 100%
+  assert.equal(snapZoomScale(1.2, 0.95), 1);
+  assert.equal(snapZoomScale(1.16, 0.9985), 1);
+  assert.equal(snapZoomScale(1.2, 1), 1);
+  // 不穿越时保持比例；正好 100% 时正常离开
+  assert.equal(snapZoomScale(0.5, 0.6), 0.6);
+  assert.equal(snapZoomScale(1.2, 1.1), 1.1);
+  assert.equal(snapZoomScale(1, 1.16), 1.16);
+  assert.equal(snapZoomScale(1, 0.86), 0.86);
+  // 仍受 0.05..4 限制
+  assert.equal(snapZoomScale(0.05, 0.01), 0.05);
+  assert.equal(snapZoomScale(4, 5), 4);
+  // 浮点接近 1 归一，无效值回退
+  assert.equal(snapZoomScale(1.0000000001, 0.9), 1);
+  assert.equal(snapZoomScale(0.5, NaN), 0.5);
 });
 
 test('代码显示关闭时体检消息不暴露物品/标记编号', () => {

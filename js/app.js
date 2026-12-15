@@ -29,7 +29,7 @@ import {
   orbitFromCells, jumpHeightFromCells, wrapSpinSpeed, clampStepValue, petalRadiusAt,
   WIZARD_STEP_OPTIONS, normalizeWizardStep, firstStepMultiple, quantizeStepValue, stepRangeValue,
 } from './stepwizard.js';
-import { interpolateCubic } from './camera.js';
+import { interpolateCubic, snapZoomScale } from './camera.js';
 import { detectMobilePlatform } from './platform.js';
 import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, toggleRecentPin, recentEntryMatchesTool } from './recent.js';
 
@@ -10245,7 +10245,7 @@ canvas.addEventListener('pointermove', (e) => {
       const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       const cx = (a.x + b.x) / 2;
       const cy = (a.y + b.y) / 2;
-      const next = Math.min(4, Math.max(0.05, state.pinch.scale * (dist / state.pinch.dist)));
+      const next = snapZoomScale(state.view.scale, state.pinch.scale * (dist / state.pinch.dist));
       state.view.scale = next;
       state.view.x = state.pinch.worldX - (cx - rect.left) / next;
       state.view.y = state.pinch.worldY - (cy - rect.top) / next;
@@ -10465,7 +10465,7 @@ canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const world = screenToWorld(e.clientX, e.clientY);
   const factor = Math.exp(-e.deltaY * 0.0015);
-  const next = Math.min(4, Math.max(0.05, state.view.scale * factor));
+  const next = snapZoomScale(state.view.scale, state.view.scale * factor);
   if (next === state.view.scale) return;
   const rect = canvas.getBoundingClientRect();
   const sx = e.clientX - rect.left;
@@ -10553,7 +10553,7 @@ function zoomBy(factor) {
   const sx = rect.left + rect.width / 2;
   const sy = rect.top + rect.height / 2;
   const world = screenToWorld(sx, sy);
-  const next = Math.min(4, Math.max(0.05, state.view.scale * factor));
+  const next = snapZoomScale(state.view.scale, state.view.scale * factor);
   if (next === state.view.scale) return;
   state.view.x = world.x - (sx - rect.left) / next;
   state.view.y = world.y - (sy - rect.top) / next;
