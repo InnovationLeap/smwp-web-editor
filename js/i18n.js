@@ -16,7 +16,6 @@ import { detectMobilePlatform } from './platform.js';
 const DICT = {
   zh: {
     'app.title': 'SMWP Web Editor',
-    'brand.sub': '.smwl / .mfl',
 
     'btn.new': '新建',
     'btn.open': '打开',
@@ -113,6 +112,16 @@ const DICT = {
     'sidebar.showLeft': '展开图库',
     'sidebar.hideRight': '收起属性栏',
     'sidebar.showRight': '展开属性栏',
+    'sidebar.pinLeft': '固定图库（鼠标移开不收起）',
+    'sidebar.unpinLeft': '取消固定图库（恢复自动收起）',
+    'sidebar.pinRight': '固定属性栏（鼠标移开不收起）',
+    'sidebar.unpinRight': '取消固定属性栏（恢复自动收起）',
+    'sidebar.pinnedLeft': '已固定图库：鼠标移开不收起，点击「图库」按钮可收起',
+    'sidebar.pinnedRight': '已固定属性栏：鼠标移开不收起，点击「属性」按钮可收起',
+    'sidebar.unpinnedLeft': '已取消固定：鼠标移开后图库自动收起',
+    'sidebar.unpinnedRight': '已取消固定：鼠标移开后属性栏自动收起',
+    'sidebar.collapsedLeft': '已收起图库',
+    'sidebar.collapsedRight': '已收起属性栏',
 
     'tab.terrain': '地形',
     'tab.enemy': '敌人',
@@ -769,7 +778,6 @@ const DICT = {
 
   en: {
     'app.title': 'SMWP Web Editor',
-    'brand.sub': '.smwl / .mfl',
 
     'btn.new': 'New',
     'btn.open': 'Open',
@@ -866,6 +874,16 @@ const DICT = {
     'sidebar.showLeft': 'Expand assets panel',
     'sidebar.hideRight': 'Collapse inspector',
     'sidebar.showRight': 'Expand inspector',
+    'sidebar.pinLeft': 'Pin assets panel (stays open when the mouse leaves)',
+    'sidebar.unpinLeft': 'Unpin assets panel (auto-hide again)',
+    'sidebar.pinRight': 'Pin inspector (stays open when the mouse leaves)',
+    'sidebar.unpinRight': 'Unpin inspector (auto-hide again)',
+    'sidebar.pinnedLeft': 'Assets pinned: stays open when the mouse leaves; click Assets to collapse',
+    'sidebar.pinnedRight': 'Inspector pinned: stays open when the mouse leaves; click Inspector to collapse',
+    'sidebar.unpinnedLeft': 'Unpinned: assets will auto-hide when the mouse leaves',
+    'sidebar.unpinnedRight': 'Unpinned: inspector will auto-hide when the mouse leaves',
+    'sidebar.collapsedLeft': 'Assets collapsed',
+    'sidebar.collapsedRight': 'Inspector collapsed',
 
     'tab.terrain': 'Terrain',
     'tab.enemy': 'Enemies',

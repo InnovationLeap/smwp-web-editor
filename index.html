@@ -5,27 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261215r">
+<link rel="stylesheet" href="css/app.css?v=20261215w">
 </head>
 <body>
 <header id="topbar">
   <div class="brand">
     <img class="logo-img" src="img/icon.png" alt="SMWP" width="26" height="26">
-    <span class="brand-text"><span class="brand-prefix">SMWP </span>Web Editor<small data-i18n="brand.sub">.smwl / .mfl</small></span>
+    <span class="brand-text"><span class="brand-prefix">SMWP </span>Web Editor</span>
   </div>
   <div class="group">
-    <button id="btn-new" data-i18n-title="btn.new">
+    <button id="btn-new" data-i18n-title="btn.new" data-i18n-aria="btn.new">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 12v6M9 15h6"/></svg>
-      <span data-i18n="btn.new">新建</span>
     </button>
     <button id="btn-open" class="primary" data-i18n-title="btn.open" data-i18n-aria="btn.open">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-      <span data-i18n="btn.open">打开</span>
     </button>
     <input id="file-input" type="file" accept=".smwl,.mfl,.smwlx,.txt" hidden>
     <button id="btn-save" data-i18n-title="btn.save" data-i18n-aria="btn.save">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h8V3"/><path d="M8 21v-7h8v7"/></svg>
-      <span data-i18n="btn.save">保存 .smwl</span>
     </button>
     <button id="btn-save-plain" data-i18n-title="btn.plain" hidden>
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/></svg>
@@ -94,6 +91,9 @@
 
 <main>
   <aside id="left">
+    <button id="pin-left" class="sidebar-pin" type="button" data-i18n-title="sidebar.pinLeft" data-i18n-aria="sidebar.pinLeft">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8"/><path d="M9 4l1 6-2 2v2h8v-2l-2-2 1-6"/><path d="M12 14v6"/></svg>
+    </button>
     <nav class="tabs" id="palette-tabs">
       <button data-cat="block" class="active" data-i18n="tab.terrain">地形</button>
       <button data-cat="0" data-i18n="tab.enemy">敌人</button>
@@ -155,6 +155,9 @@
   </section>
 
   <aside id="right">
+    <button id="pin-right" class="sidebar-pin" type="button" data-i18n-title="sidebar.pinRight" data-i18n-aria="sidebar.pinRight">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8"/><path d="M9 4l1 6-2 2v2h8v-2l-2-2 1-6"/><path d="M12 14v6"/></svg>
+    </button>
     <nav class="tabs" id="right-tabs">
       <button data-pane="level" class="active" data-i18n="tab.level">关卡</button>
       <button data-pane="item" data-i18n="tab.item">物件</button>
@@ -169,6 +172,8 @@
 </main>
 
 <div id="backdrop" class="backdrop"></div>
+<div id="edge-hint-left" class="edge-hint edge-hint-left" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></div>
+<div id="edge-hint-right" class="edge-hint edge-hint-right" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></div>
 <div id="modal" class="modal hidden" aria-hidden="true">
   <div class="modal-card" role="dialog" aria-modal="true">
     <h3 id="modal-title"></h3>
@@ -177,7 +182,7 @@
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261215r"></script>
-<script type="module" src="js/app.js?v=20261215r"></script>
+<script src="js/manifest.js?v=20261215w"></script>
+<script type="module" src="js/app.js?v=20261215w"></script>
 </body>
 </html>

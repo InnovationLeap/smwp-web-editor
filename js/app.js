@@ -6154,47 +6154,33 @@ function isSolidMarker(item) {
   return item.cat === 2 && (item.code === 18 || item.code === 22 || item.code === 31);
 }
 
-function drawItemSprite(item, ex, ey, scale) {
+function drawItemSprite(item, ex, ey) {
   if (!drawObjectIcon(item, ex, ey)) {
     drawPlaceholder(item, ex, ey, 1);
-  }
-  // 缩得很小时物件图标只剩几个像素，补一个分类色小方块保证可见（奖励/景物尤其明显）
-  if (scale < 0.35 && !state.exportMode && (item.cat === 1 || item.cat === 3)) {
-    const size = Math.max(7 / scale, 6);
-    ctx.fillStyle = categoryColor(item.cat);
-    ctx.globalAlpha = 0.95;
-    ctx.fillRect(
-      Math.floor(ex / CELL) * CELL + CELL / 2 - size / 2,
-      Math.floor(ey / CELL) * CELL + CELL / 2 - size / 2,
-      size, size,
-    );
-    ctx.globalAlpha = 1;
   }
 }
 
 /** GM8 层级：景物/模仿者(10) 在方块(9)与其余物件(6)之下；在绘制地形前调用 */
 function drawSceneryLayer(lv, vx, vy, viewW, viewH) {
   const margin = 256;
-  const scale = state.view.scale;
   for (const item of lv.items) {
     if (item.cat !== 1) continue;
     const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
     if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
-    drawItemSprite(item, ex, ey, scale);
+    drawItemSprite(item, ex, ey);
   }
 }
 
 /** 主物件层：敌人(0) / 标记(2，不含动态置顶的 18/22/31) / 奖励(3) */
 function drawMainLayer(lv, vx, vy, viewW, viewH) {
   const margin = 256;
-  const scale = state.view.scale;
   for (const item of lv.items) {
     if (item.cat === 4 || item.cat === 1) continue;
     if (item.cat !== 0 && item.cat !== 2 && item.cat !== 3) continue;
     if (isSolidMarker(item)) continue;
     const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
     if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
-    drawItemSprite(item, ex, ey, scale);
+    drawItemSprite(item, ex, ey);
   }
 }
 
@@ -6202,12 +6188,11 @@ function drawMainLayer(lv, vx, vy, viewW, viewH) {
 function drawSolidLayer(lv, vx, vy, viewW, viewH) {
   if (!state.showSolid) return;
   const margin = 256;
-  const scale = state.view.scale;
   for (const item of lv.items) {
     if (!isSolidMarker(item)) continue;
     const [ex, ey] = toEditor(item.cat, item.code, item.x, item.y);
     if (ex < vx - margin || ey < vy - margin || ex > vx + viewW + margin || ey > vy + viewH + margin) continue;
-    drawItemSprite(item, ex, ey, scale);
+    drawItemSprite(item, ex, ey);
   }
 }
 
@@ -9331,6 +9316,14 @@ $('#btn-eraser').onclick = toggleEraser;
 $('#m-eraser').onclick = toggleEraser;
 $('#btn-palette').onclick = () => toggleSidebar('left');
 $('#btn-props').onclick = () => toggleSidebar('right');
+$('#pin-left').onclick = () => toggleSidebarPin('left');
+$('#pin-right').onclick = () => toggleSidebarPin('right');
+window.addEventListener('pointermove', handleSidebarPointerMove, { passive: true });
+document.documentElement.addEventListener('mouseleave', () => {
+  sidebarPointer = null;
+  if (sidebarWasMobile) return;
+  for (const side of ['left', 'right']) if (!isSidebarPinned(side)) scheduleSidebarHide(side);
+});
 $('#backdrop').onclick = closeDrawers;
 $('#m-undo').onclick = undo;
 $('#m-redo').onclick = redo;
@@ -9373,9 +9366,16 @@ function closeDrawersOnMobile() {
   if (window.matchMedia && window.matchMedia('(max-width: 860px)').matches) closeDrawers();
 }
 
-/* ---------- 桌面端侧栏折叠 ---------- */
+/* ---------- 桌面端侧栏：悬停自动伸缩 / Pin 固定 ---------- */
 
-const SIDEBAR_KEYS = { left: 'smwp.sidebar.left', right: 'smwp.sidebar.right' };
+const SIDEBAR_KEYS = { left: 'smwp.sidebar.left', right: 'smwp.sidebar.right' }; // 旧版显隐键，仅用于迁移
+const SIDEBAR_PIN_KEYS = { left: 'smwp.sidebar.pin.left', right: 'smwp.sidebar.pin.right' };
+const SIDEBAR_EDGE_ZONE = 14;
+const SIDEBAR_HIDE_DELAY = 220;
+const sidebarPeek = { left: false, right: false };
+const sidebarHideTimers = { left: 0, right: 0 };
+let sidebarPointer = null;
+let sidebarWasMobile = false;
 
 function isMobileLayout() {
   return !!(window.matchMedia && window.matchMedia('(max-width: 860px)').matches);
@@ -9393,22 +9393,35 @@ function isMobileTouchUi() {
   });
 }
 
-function setSidebarVisible(side, visible) {
-  document.body.classList.toggle(`hide-${side}`, !visible);
-  try { localStorage.setItem(SIDEBAR_KEYS[side], visible ? '1' : '0'); } catch { /* ignore */ }
-  updateSidebarButtons();
-  requestAnimationFrame(() => {
-    if (side === 'left') renderPalette();
-    requestRender();
-  });
+function sidebarEl(side) {
+  return $(side === 'left' ? '#left' : '#right');
 }
 
-function toggleSidebar(side) {
-  if (isMobileLayout()) {
-    toggleDrawer(side);
-    return;
+function isSidebarPinned(side) {
+  return document.body.classList.contains('pin-' + side);
+}
+
+function clearSidebarHideTimer(side) {
+  if (sidebarHideTimers[side]) {
+    clearTimeout(sidebarHideTimers[side]);
+    sidebarHideTimers[side] = 0;
   }
-  setSidebarVisible(side, document.body.classList.contains(`hide-${side}`));
+}
+
+function isPointerInsideSidebar(side) {
+  if (!sidebarPointer) return false;
+  const el = sidebarEl(side);
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return sidebarPointer.x >= r.left - 10 && sidebarPointer.x <= r.right + 12
+    && sidebarPointer.y >= r.top - 4 && sidebarPointer.y <= r.bottom + 8;
+}
+
+function isPointerNearSidebarEdge(side) {
+  if (!sidebarPointer || sidebarPointer.y < 48) return false;
+  return side === 'left'
+    ? sidebarPointer.x <= SIDEBAR_EDGE_ZONE
+    : sidebarPointer.x >= window.innerWidth - SIDEBAR_EDGE_ZONE;
 }
 
 function updateSidebarButtons() {
@@ -9416,23 +9429,172 @@ function updateSidebarButtons() {
   for (const side of ['left', 'right']) {
     const btn = $(side === 'left' ? '#btn-palette' : '#btn-props');
     if (!btn) continue;
+    const pinned = !mobile && isSidebarPinned(side);
     const open = mobile
-      ? document.body.classList.contains(`panel-${side}`)
-      : !document.body.classList.contains(`hide-${side}`);
-    const label = t(`sidebar.${open ? 'hide' : 'show'}${side === 'left' ? 'Left' : 'Right'}`);
+      ? document.body.classList.contains('panel-' + side)
+      : (pinned || sidebarPeek[side]);
+    const label = t(`sidebar.${pinned ? 'hide' : 'show'}${side === 'left' ? 'Left' : 'Right'}`);
     btn.title = label;
     btn.setAttribute('aria-label', label);
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btn.classList.toggle('active', open && (mobile || pinned));
   }
 }
 
-function initSidebarPrefs() {
+function updateSidebarPinButtons() {
   for (const side of ['left', 'right']) {
-    let hidden = false;
-    try { hidden = localStorage.getItem(SIDEBAR_KEYS[side]) === '0'; } catch { /* ignore */ }
-    if (hidden) document.body.classList.add(`hide-${side}`);
+    const btn = $(side === 'left' ? '#pin-left' : '#pin-right');
+    if (!btn) continue;
+    const pinned = isSidebarPinned(side);
+    const label = t(pinned
+      ? (side === 'left' ? 'sidebar.unpinLeft' : 'sidebar.unpinRight')
+      : (side === 'left' ? 'sidebar.pinLeft' : 'sidebar.pinRight'));
+    btn.classList.toggle('active', pinned);
+    btn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }
+}
+
+/**
+ * 侧栏展开/收起会改变 stage 左边界（左侧栏占布局列时）。
+ * 这里补偿 view.x，使画布内容在屏幕上的位置保持不变，避免开合侧栏时画面瞬移。
+ */
+function compensateSidebarStageShift(beforeLeft) {
+  if (!state.level) return;
+  const dx = stage.getBoundingClientRect().left - beforeLeft;
+  if (Math.abs(dx) > 0.5) state.view.x += dx / state.view.scale;
+}
+
+function revealSidebarPeek(side) {
+  if (sidebarWasMobile || isSidebarPinned(side)) return;
+  clearSidebarHideTimer(side);
+  if (sidebarPeek[side]) return;
+  const beforeLeft = stage.getBoundingClientRect().left;
+  sidebarPeek[side] = true;
+  document.body.classList.add('peek-' + side);
+  compensateSidebarStageShift(beforeLeft);
+  updateSidebarButtons();
+  requestRender();
+}
+
+function scheduleSidebarHide(side) {
+  if (sidebarWasMobile || isSidebarPinned(side) || !sidebarPeek[side]) return;
+  if (sidebarHideTimers[side]) return;
+  sidebarHideTimers[side] = setTimeout(() => {
+    sidebarHideTimers[side] = 0;
+    if (sidebarWasMobile || isSidebarPinned(side)) return;
+    if (isPointerInsideSidebar(side) || isPointerNearSidebarEdge(side)) return;
+    const beforeLeft = stage.getBoundingClientRect().left;
+    sidebarPeek[side] = false;
+    document.body.classList.remove('peek-' + side);
+    compensateSidebarStageShift(beforeLeft);
+    updateSidebarButtons();
+    requestRender();
+  }, SIDEBAR_HIDE_DELAY);
+}
+
+function hideAllSidebarPeeks() {
+  const beforeLeft = stage.getBoundingClientRect().left;
+  for (const side of ['left', 'right']) {
+    clearSidebarHideTimer(side);
+    sidebarPeek[side] = false;
+    document.body.classList.remove('peek-' + side);
+  }
+  compensateSidebarStageShift(beforeLeft);
+  updateSidebarButtons();
+  requestRender();
+}
+
+function handleSidebarPointerMove(e) {
+  if (e.pointerType === 'touch') return;
+  sidebarPointer = { x: e.clientX, y: e.clientY };
+  if (sidebarWasMobile || state.modalOpen) return;
+  if (e.buttons) return; // 按住拖动时不触发自动伸缩，避免打断画布拖拽
+  for (const side of ['left', 'right']) {
+    if (isSidebarPinned(side)) { clearSidebarHideTimer(side); continue; }
+    if (isPointerNearSidebarEdge(side) || isPointerInsideSidebar(side)) revealSidebarPeek(side);
+    else scheduleSidebarHide(side);
+  }
+}
+
+/**
+ * 固定/取消固定侧栏（桌面端）。固定后常驻并占据布局列；
+ * 取消固定时若鼠标仍在侧栏内则保持临时展开，移开后自动收起。
+ * collapsed=true 表示由顶栏「图库/属性」按钮主动收起，立即隐藏。
+ */
+function setSidebarPinned(side, pinned, { silent = false, collapsed = false } = {}) {
+  const on = !!pinned;
+  const beforeLeft = stage.getBoundingClientRect().left;
+  clearSidebarHideTimer(side);
+  document.body.classList.toggle('pin-' + side, on);
+  if (on) {
+    sidebarPeek[side] = false;
+    document.body.classList.remove('peek-' + side);
+  } else {
+    const keepPeek = !collapsed && !sidebarWasMobile && isPointerInsideSidebar(side);
+    sidebarPeek[side] = keepPeek;
+    document.body.classList.toggle('peek-' + side, keepPeek);
+  }
+  compensateSidebarStageShift(beforeLeft);
+  try { localStorage.setItem(SIDEBAR_PIN_KEYS[side], on ? '1' : '0'); } catch { /* ignore */ }
+  updateSidebarButtons();
+  updateSidebarPinButtons();
+  requestAnimationFrame(() => {
+    if (side === 'left') renderPalette();
+    requestRender();
+  });
+  if (!silent) {
+    if (on) toast(t(side === 'left' ? 'sidebar.pinnedLeft' : 'sidebar.pinnedRight'));
+    else if (collapsed) toast(t(side === 'left' ? 'sidebar.collapsedLeft' : 'sidebar.collapsedRight'));
+    else toast(t(side === 'left' ? 'sidebar.unpinnedLeft' : 'sidebar.unpinnedRight'));
+  }
+}
+
+function toggleSidebarPin(side) {
+  if (isMobileLayout()) return;
+  setSidebarPinned(side, !isSidebarPinned(side));
+}
+
+function setSidebarVisible(side, visible) {
+  if (isMobileLayout()) {
+    if (visible) {
+      closeDrawers();
+      document.body.classList.add('panel-' + side, 'panel-open');
+      if (side === 'left') requestAnimationFrame(() => renderPalette());
+    } else {
+      closeDrawers();
+    }
+    updateSidebarButtons();
+    return;
+  }
+  setSidebarPinned(side, !!visible, { silent: true });
+}
+
+function toggleSidebar(side) {
+  if (isMobileLayout()) {
+    toggleDrawer(side);
+    return;
+  }
+  const pinned = isSidebarPinned(side);
+  setSidebarPinned(side, !pinned, { collapsed: pinned });
+}
+
+function initSidebarPrefs() {
+  sidebarWasMobile = isMobileLayout();
+  document.body.classList.remove('hide-left', 'hide-right', 'peek-left', 'peek-right');
+  for (const side of ['left', 'right']) {
+    let pinned = false;
+    try {
+      const saved = localStorage.getItem(SIDEBAR_PIN_KEYS[side]);
+      if (saved === '1') pinned = true;
+      else if (saved === '0') pinned = false;
+      else pinned = localStorage.getItem(SIDEBAR_KEYS[side]) === '1'; // 旧版显式展开过 → 迁移为固定
+    } catch { /* ignore */ }
+    document.body.classList.toggle('pin-' + side, pinned);
   }
   updateSidebarButtons();
+  updateSidebarPinButtons();
 }
 
 function onLangChange() {
@@ -9452,6 +9614,7 @@ function onLangChange() {
   updateStatus();
   updateAccurateReadout();
   updateSidebarButtons();
+  updateSidebarPinButtons();
   requestRender();
 }
 document.addEventListener('langchange', onLangChange);
@@ -9727,6 +9890,7 @@ window.addEventListener('blur', () => {
   cancelItemDrag();
   finishObjectDrag();
   finishAutopairDrag();
+  hideAllSidebarPeeks();
   canvas.classList.remove('grab');
   state.panning = null;
   canvas.classList.remove('panning');
@@ -9747,6 +9911,13 @@ window.addEventListener('beforeunload', (e) => {
 let paletteResizeTimer = 0;
 window.addEventListener('resize', () => {
   requestRender();
+  const nowMobile = isMobileLayout();
+  if (nowMobile !== sidebarWasMobile) {
+    sidebarWasMobile = nowMobile;
+    hideAllSidebarPeeks();
+    closeDrawers();
+    updateSidebarPinButtons();
+  }
   updateSidebarButtons();
   clearTimeout(paletteResizeTimer);
   paletteResizeTimer = setTimeout(() => {
@@ -9817,6 +9988,8 @@ globalThis.SMWP_EDITOR = {
   setShowCode,
   toggleSidebar,
   setSidebarVisible,
+  setSidebarPinned,
+  toggleSidebarPin,
   serialize: () => state.level && state.level.serialize(),
   exportBytes: async (compress = true) => Array.from(await encodeLevelFile(state.level.serialize(), { compress })),
   exportBase64: async (compress = true) => {

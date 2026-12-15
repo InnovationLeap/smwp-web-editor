@@ -163,10 +163,10 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; }
   box-shadow: 0 1px 4px var(--shadow);
 }
 .brand-text { font-weight: 600; font-size: 14px; white-space: nowrap; }
-.brand-text small { font-weight: 400; color: var(--muted); margin-left: 6px; font-size: 11px; }
 .group { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .group.mobile-only { display: none; }
 .group button { padding: 5px 8px; }
+#btn-new, #btn-open, #btn-save { gap: 0; padding: 5px 8px; }
 .icon-btn { min-width: 30px; padding: 4px 7px; font-size: 14px; line-height: 1; }
 .lang-btn { min-width: 42px; font-family: var(--mono); font-size: 12px; }
 .sep { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
@@ -197,6 +197,28 @@ aside {
 }
 #left { border-right: 1px solid var(--line); }
 #right { border-left: 1px solid var(--line); }
+
+/* 侧栏 Pin 按钮与边缘提示（桌面端显示；移动端用抽屉，不显示） */
+.sidebar-pin {
+  display: none;
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  box-shadow: 0 2px 6px var(--shadow);
+  opacity: .9;
+}
+.sidebar-pin:hover { opacity: 1; color: var(--text); border-color: var(--accent); background: var(--bg-panel); }
+.sidebar-pin.active { opacity: 1; color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.sidebar-pin .ico { width: 15px; height: 15px; }
+.edge-hint { display: none; }
 
 .tabs {
   display: flex;
@@ -803,25 +825,66 @@ aside {
   z-index: 35;
 }
 
-@media (max-width: 1400px) {
-  .brand-text small { display: none; }
-}
 
-/* 桌面端可折叠侧栏（移动端抽屉不受影响） */
+/* 桌面端侧栏：默认贴近左右屏幕边缘自动展开、鼠标移开自动收起；
+   Pin 固定后常驻（占布局列），点击顶栏「图库/属性」按钮可收起。移动端抽屉不受影响。 */
 @media (min-width: 861px) {
-  /* 侧栏收起后 display:none 会让画布自动排到第一列，显式固定三列位置 */
-  #left { grid-column: 1; }
+  :root { --left-w: 306px; --right-w: 322px; }
+  main { grid-template-columns: 0 minmax(0, 1fr) 0; }
+  body.peek-left main,
+  body.pin-left main { grid-template-columns: var(--left-w) minmax(0, 1fr) 0; }
+  body.peek-right main,
+  body.pin-right main { grid-template-columns: 0 minmax(0, 1fr) var(--right-w); }
+  body.peek-left.peek-right main,
+  body.peek-left.pin-right main,
+  body.pin-left.peek-right main,
+  body.pin-left.pin-right main { grid-template-columns: var(--left-w) minmax(0, 1fr) var(--right-w); }
   #stage { grid-column: 2; }
-  #right { grid-column: 3; }
-  body.hide-left main { grid-template-columns: 0 minmax(0, 1fr) 322px; }
-  body.hide-right main { grid-template-columns: 306px minmax(0, 1fr) 0; }
-  body.hide-left.hide-right main { grid-template-columns: 0 minmax(0, 1fr) 0; }
-  body.hide-left #left,
-  body.hide-right #right { display: none; }
+  #left, #right {
+    position: fixed;
+    top: 48px;
+    bottom: 0;
+    z-index: 35;
+    width: var(--left-w);
+    transition: transform .2s ease;
+    box-shadow: 0 0 24px var(--shadow);
+  }
+  #right { width: var(--right-w); }
+  #left { left: 0; transform: translateX(-101%); }
+  #right { right: 0; transform: translateX(101%); }
+  body.peek-left #left, body.pin-left #left,
+  body.peek-right #right, body.pin-right #right { transform: none; }
+  body.pin-left #left, body.pin-right #right { box-shadow: none; }
+  #left .tabs, #right .tabs { padding-right: 42px; }
+  .sidebar-pin { display: inline-flex; }
+  .edge-hint {
+    display: block;
+    position: fixed;
+    top: 50%;
+    width: 16px;
+    height: 52px;
+    margin-top: -26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-panel);
+    border: 1px solid var(--line);
+    color: var(--accent);
+    box-shadow: 0 2px 8px var(--shadow);
+    opacity: .92;
+    z-index: 20;
+    pointer-events: none;
+    transition: opacity .16s;
+  }
+  .edge-hint .ico { width: 11px; height: 11px; stroke-width: 2.2; }
+  .edge-hint-left { left: 0; border-left: 0; border-radius: 0 8px 8px 0; }
+  .edge-hint-right { right: 0; border-right: 0; border-radius: 8px 0 0 8px; }
+  body.peek-left .edge-hint-left, body.pin-left .edge-hint-left,
+  body.peek-right .edge-hint-right, body.pin-right .edge-hint-right { opacity: 0; }
 }
 
 @media (max-width: 1180px) {
-  main { grid-template-columns: 258px minmax(0, 1fr) 292px; }
+  :root { --left-w: 258px; --right-w: 292px; }
   .brand-text { font-size: 13px; }
 }
 
@@ -831,9 +894,8 @@ aside {
   #btn-undo, #btn-redo, #btn-fit,
   #zoom-label, #topbar .chk { display: none; }
   .group.edit-actions { display: none; }
-  #btn-new > span, #btn-open > span, #btn-save > span,
   #btn-palette > span, #btn-props > span { display: none; }
-  #btn-new, #btn-open, #btn-save, #btn-palette, #btn-props { gap: 0; padding: 5px 8px; }
+  #btn-palette, #btn-props { gap: 0; padding: 5px 8px; }
   #topbar { gap: 4px; }
   #topbar .group { gap: 4px; }
   #topbar .group button { font-size: 11px; padding: 4px 6px; }
