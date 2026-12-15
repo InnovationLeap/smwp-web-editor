@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261215bp">
+<link rel="stylesheet" href="css/app.css?v=20261215bx">
 </head>
 <body>
 <header id="topbar">
@@ -53,7 +53,6 @@
       <span data-i18n="btn.fit">适应</span>
     </button>
     <span id="zoom-label" class="mono">100%</span>
-    <label class="chk"><input type="checkbox" id="chk-grid" checked><span data-i18n="btn.grid">网格</span></label>
     <label class="chk"><input type="checkbox" id="chk-icons" checked><span data-i18n="btn.icons">图标</span></label>
     <label class="chk"><input type="checkbox" id="chk-solid" checked><span data-i18n="btn.solid">实心</span></label>
     <button id="btn-select" data-i18n-title="btn.selectHint" data-i18n-aria="btn.select">
@@ -126,6 +125,9 @@
     <div id="autopair-bar" class="autopair-bar hidden"></div>
     <div id="drop" class="drop" data-i18n="drop.hint">松开以读取关卡文件</div>
     <div id="stage-tools" class="stage-tools">
+      <button id="m-imitator" class="icon-btn" hidden data-i18n-title="btn.imitatorHint" data-i18n-aria="btn.imitator">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16v-4H4z"/><path d="M7 16V8l5-4 5 4v8"/><path d="M10 20v-5h4v5"/></svg>
+      </button>
       <button id="m-place-mode" class="icon-btn place-mode-btn" data-i18n-title="touch.mode.buttonTitle" data-i18n-aria="touch.mode.buttonTitle">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.2"/></svg>
       </button>
@@ -206,7 +208,7 @@
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261215bp"></script>
-<script type="module" src="js/app.js?v=20261215bp"></script>
+<script src="js/manifest.js?v=20261215bx"></script>
+<script type="module" src="js/app.js?v=20261215bx"></script>
 </body>
 </html>

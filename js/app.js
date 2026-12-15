@@ -12,7 +12,7 @@ import {
 } from './level.js';
 import {
   paletteSlots, paletteBlockSlots, paletteIconScale, iconFor, itemName, codeLabel, toEditor, toStored, editorWysiwygShift, placementEditorPos,
-  extraFields, readExtra, writeExtra, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, setObjectOffsetCorrection,
+  extraFields, readExtra, writeExtra, isValidPlaceableObject, isValidObjectPlacement, shouldShowImitatorToggle, storageLimitGuideLines, setObjectOffsetCorrection,
 } from './items.js';
 import { t, tMobile, setLang, getLang, initLang, applyStatic } from './i18n.js';
 import { addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory } from './history.js';
@@ -239,6 +239,7 @@ const PANO_AUTOSCROLL_KEY = 'smwp.panoramaAutoscroll';
 const COMPRESS_SAVE_KEY = 'smwp.compressSave';
 const HISTORY_LIMIT_KEY = 'smwp.historyLimit';
 const SHOW_SOLID_KEY = 'smwp.showSolid';
+const SHOW_GRID_KEY = 'smwp.showGrid';
 const COLOR_ASSIST_KEY = 'smwp.colorAssist';
 const AUTOSOLID_KEY = 'smwp.autosolid';
 const SHOW_WATER_KEY = 'smwp.showWater';
@@ -258,6 +259,7 @@ function initRenderPrefs() {
     state.panoramaAutoscroll = localStorage.getItem(PANO_AUTOSCROLL_KEY) === '1';
     state.compressSave = localStorage.getItem(COMPRESS_SAVE_KEY) !== '0';
     state.showSolid = localStorage.getItem(SHOW_SOLID_KEY) !== '0';
+    state.showGrid = localStorage.getItem(SHOW_GRID_KEY) !== '0';
     state.colorAssist = localStorage.getItem(COLOR_ASSIST_KEY) === '1';
     state.autosolid = localStorage.getItem(AUTOSOLID_KEY) === '1';
     state.showWater = localStorage.getItem(SHOW_WATER_KEY) !== '0';
@@ -273,6 +275,7 @@ function initRenderPrefs() {
   syncShowSolidUI();
   syncColorAssistUI();
   syncAutosolidUI();
+  updateGridUI();
   setObjectOffsetCorrection(state.objOffset);
 }
 
@@ -349,6 +352,22 @@ function setShowSolid(on) {
   try { localStorage.setItem(SHOW_SOLID_KEY, state.showSolid ? '1' : '0'); } catch { /* ignore */ }
   syncShowSolidUI();
   requestRender();
+}
+
+function updateGridUI() {
+  const on = !!state.showGrid;
+  const box = $('#ed-grid');
+  if (box) box.checked = on;
+}
+
+function setShowGrid(on) {
+  const next = !!on;
+  const changed = state.showGrid !== next;
+  state.showGrid = next;
+  try { localStorage.setItem(SHOW_GRID_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+  updateGridUI();
+  requestRender();
+  if (changed) toast(t(next ? 'toast.gridOn' : 'toast.gridOff'));
 }
 
 function setShowWater(on) {
@@ -1943,6 +1962,7 @@ function currentImitatorBlock() {
 
 function updateImitatorUI() {
   const on = isImitatorMode();
+  const showToggle = shouldShowImitatorToggle(state.tool);
   if (canvas) canvas.classList.toggle('imitator-mode', on);
   const badge = $('#imitator-badge');
   if (badge) badge.classList.toggle('hidden', !on);
@@ -1950,10 +1970,20 @@ function updateImitatorUI() {
   if (badgeLabel) badgeLabel.textContent = t(state.showCode ? 'imitator.badge' : 'imitator.badgeNoCode');
   const input = $('#imitator-block-input');
   if (input && on && document.activeElement !== input) input.value = String(currentImitatorBlock());
+  const title = tMobile(state.showCode ? 'btn.imitatorHint' : 'btn.imitatorHintNoCode');
   const btn = $('#btn-imitator');
   if (btn) {
+    btn.hidden = !showToggle;
     btn.classList.toggle('active', on);
-    btn.title = tMobile(state.showCode ? 'btn.imitatorHint' : 'btn.imitatorHintNoCode');
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.title = title;
+  }
+  const mbtn = $('#m-imitator');
+  if (mbtn) {
+    mbtn.hidden = !showToggle;
+    mbtn.classList.toggle('active', on);
+    mbtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    mbtn.title = title;
   }
 }
 
@@ -2231,7 +2261,7 @@ function canvasColors() {
   const colors = {
     bg: v('--canvas-bg') || '#0c0f14',
     floor: v('--canvas-floor') || '#171b22',
-    grid: v('--canvas-grid') || 'rgba(255,255,255,.055)',
+    grid: v('--canvas-grid') || 'rgba(255,255,255,.14)',
     room: v('--canvas-room') || 'rgba(91,212,122,.35)',
     unmapped: v('--canvas-unmapped') || '#7a2f57',
     block: v('--canvas-block') || '#3a4356',
@@ -3972,6 +4002,14 @@ function selectRecentTool(entry) {
   }
 }
 
+/** 最近使用栏在移动端会换行；把实际栏高同步给布局变量，保证画布/抽屉不被遮挡。 */
+function syncRecentBarHeight() {
+  const bar = $('#recent-bar');
+  if (!bar) return;
+  const height = bar.classList.contains('hidden') ? 0 : Math.ceil(bar.getBoundingClientRect().height);
+  document.body.style.setProperty('--recent-h', `${height}px`);
+}
+
 function renderRecentBar() {
   const bar = $('#recent-bar');
   const list = $('#recent-items');
@@ -4016,6 +4054,7 @@ function renderRecentBar() {
   }
   bar.classList.toggle('hidden', !visible);
   document.body.classList.toggle('has-recent', visible);
+  syncRecentBarHeight();
   list.scrollLeft = prevScroll;
   if (wasVisible !== visible) requestRender();
 }
@@ -4528,12 +4567,14 @@ function buildLevelPane() {
   const flags = document.createElement('div');
   flags.className = 'section';
   flags.innerHTML = `<h3>${t('level.flags')}</h3>`;
+  let autoFlagInput = null;
   const box = document.createElement('div');
   box.className = 'flags';
   for (const key of FLAGS) {
     const wrap = document.createElement('label');
     const input = document.createElement('input');
     input.type = 'checkbox';
+    if (key === 'auto') autoFlagInput = input;
     // HUD显示：0=开启、1=关闭（wiki 附加设置项），界面勾选表示“显示”
     const inverted = key === 'huddisplay';
     input.checked = inverted ? !lv.getSetting(key, 0) : !!lv.getSetting(key, 0);
@@ -4585,6 +4626,8 @@ function buildLevelPane() {
   const fluid = document.createElement('div');
   fluid.className = 'section';
   fluid.innerHTML = `<h3>${t('level.fluid')}</h3>`;
+  const autoFluidFields = document.createElement('div');
+  autoFluidFields.className = 'auto-fluid-fields';
   for (const key of FLUID) {
     const row = document.createElement('div');
     row.className = 'field';
@@ -4594,14 +4637,20 @@ function buildLevelPane() {
     input.value = lv.getSetting(key, 0);
     input.onchange = () => setSettingValue(key, Number(input.value));
     row.appendChild(input);
-    fluid.appendChild(row);
+    autoFluidFields.appendChild(row);
   }
+  fluid.appendChild(autoFluidFields);
   for (const key of WEATHER) {
     const row = document.createElement('div');
     row.className = 'field';
     row.innerHTML = `<label>${t(`weather.${key}`)}</label>`;
     row.appendChild(rangeControl(lv.getSetting(key, 0), WEATHER_RANGES[key], (v) => setSettingValue(key, v)));
     fluid.appendChild(row);
+  }
+  if (autoFlagInput) {
+    const syncAutoFluidFields = () => { autoFluidFields.hidden = !autoFlagInput.checked; };
+    autoFlagInput.addEventListener('change', syncAutoFluidFields);
+    syncAutoFluidFields();
   }
   pane.appendChild(fluid);
 
@@ -4717,6 +4766,17 @@ function buildEditorPane() {
   const display = document.createElement('div');
   display.className = 'section';
   display.innerHTML = `<h3>${t('level.display')}</h3>`;
+  const gridRow = document.createElement('label');
+  gridRow.className = 'chk';
+  gridRow.title = t('btn.gridToggle');
+  const gridBox = document.createElement('input');
+  gridBox.type = 'checkbox';
+  gridBox.id = 'ed-grid';
+  gridBox.checked = state.showGrid;
+  gridBox.onchange = () => setShowGrid(gridBox.checked);
+  gridRow.appendChild(gridBox);
+  gridRow.appendChild(document.createTextNode(t('btn.grid')));
+  display.appendChild(gridRow);
   const bgRow = document.createElement('label');
   bgRow.className = 'chk';
   bgRow.title = tMobile('editor.drawBackgroundHint');
@@ -6978,7 +7038,10 @@ function drawGrid(lv, vx, vy, viewW, viewH) {
   const dim = !state.exportMode && isImitatorMode();
   if (dim) { ctx.save(); ctx.globalAlpha = 0.4; }
   const colors = canvasColors();
-  const step = CELL;
+  // 低倍率下逐个 32px 格子画线会密到看不见；按屏幕上的单格尺寸合并成 2/4 格主网格，
+  // 放大到单格 >= 8 CSS px 后恢复逐格网格。
+  const cellCss = CELL * state.view.scale;
+  const step = CELL * (cellCss < 4 ? 4 : cellCss < 8 ? 2 : 1);
   ctx.strokeStyle = colors.grid;
   ctx.lineWidth = 1 / state.view.scale;
   ctx.beginPath();
@@ -10639,7 +10702,6 @@ $('#btn-panorama').onclick = () => exportPanorama($('#btn-panorama'));
 $('#btn-undo').onclick = undo;
 $('#btn-redo').onclick = redo;
 $('#btn-fit').onclick = fitView;
-$('#chk-grid').onchange = (e) => { state.showGrid = e.target.checked; requestRender(); };
 $('#chk-icons').onchange = (e) => { state.showIcons = e.target.checked; requestRender(); };
 $('#chk-solid').onchange = (e) => setShowSolid(e.target.checked);
 $('#btn-select').onclick = toggleSelectionMode;
@@ -10647,6 +10709,7 @@ $('#btn-pan-mode').onclick = togglePanMode;
 $('#m-pan-mode').onclick = togglePanMode;
 $('#m-place-mode').onclick = toggleTouchPlaceMode;
 $('#btn-imitator').onclick = toggleImitatorMode;
+$('#m-imitator').onclick = toggleImitatorMode;
 $('#imitator-block-input').onchange = (e) => setImitatorBlock(e.target.value);
 $('#sel-copy').onclick = () => copySelection();
 $('#sel-paste').onclick = () => pasteClipboard(1, 1);
@@ -10950,6 +11013,7 @@ function onLangChange() {
   updateSelectionUI();
   updateDeleteModeUI();
   updateImitatorUI();
+  updateGridUI();
   updatePanModeUI();
   updateTouchPlaceModeUI();
   updateThemeButton();
@@ -11210,7 +11274,7 @@ window.addEventListener('keydown', (e) => {
     }
     closeDrawers(); state.selected = null; buildItemPane(); requestRender();
   }
-  if (matchesKey(e, 'grid')) { state.showGrid = !state.showGrid; $('#chk-grid').checked = state.showGrid; requestRender(); }
+  if (matchesKey(e, 'grid')) setShowGrid(!state.showGrid);
   if (matchesKey(e, 'toggleBackground')) { e.preventDefault(); toggleDrawBackground(); }
   if (matchesKey(e, 'resize')) { e.preventDefault(); openResizeDialog(); }
 });
@@ -11290,6 +11354,7 @@ window.addEventListener('resize', () => {
     updateSidebarPinButtons();
   }
   updateSidebarButtons();
+  syncRecentBarHeight();
   clearTimeout(paletteResizeTimer);
   paletteResizeTimer = setTimeout(() => {
     const tab = document.querySelector('#palette-tabs button.active');

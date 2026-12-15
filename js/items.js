@@ -117,6 +117,13 @@ export function isValidObjectPlacement(cat, code, editorX, editorY) {
   return isValidCoordValue(sx) && isValidCoordValue(sy);
 }
 
+/** 当前工具是否为方块或模仿者（决定是否显示「模仿者」切换按钮）。 */
+export function shouldShowImitatorToggle(tool) {
+  if (!tool || typeof tool !== 'object') return false;
+  if (tool.kind === 'block') return true;
+  return tool.kind === 'object' && tool.cat === 1 && tool.code === 42;
+}
+
 /**
  * 物件越界时，返回应标明在编辑器坐标系中的可保存范围边界（未越界的轴为 null）。
  * 启用 ObjOffset 补正时边界按当前物件的保存坐标补正量换算，因此在画布上会随物件类型略有偏移。

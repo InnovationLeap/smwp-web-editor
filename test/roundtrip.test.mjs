@@ -9,7 +9,7 @@ import {
   blankLevelText, resizeLevel, isValidCoordValue, COORD_MIN, COORD_MAX,
   encodeItemLine, parseItemLine, pipeEditorPos, pipeStoredY, sortedPassages,
 } from '../js/level.js';
-import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, setObjectOffsetCorrection, isObjectOffsetCorrected, editorWysiwygShift, isWysiwygGridSnapItem, placementEditorPos } from '../js/items.js';
+import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, shouldShowImitatorToggle, setObjectOffsetCorrection, isObjectOffsetCorrected, editorWysiwygShift, isWysiwygGridSnapItem, placementEditorPos } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory } from '../js/history.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
@@ -1532,4 +1532,14 @@ test('Service Worker 图片缓存：缓存优先、仅处理本站图片、清�
   assert.ok(await warmCache.match('https://example.test/smwp-web-editor/img/icon.png'));
   assert.equal(await warmCache.match('https://example.test/js/app.js'), undefined);
   assert.equal(await warmCache.match('https://other.test/img/x.png'), undefined);
+});
+
+test('模仿者切换按钮仅在方块或模仿者工具下显示', () => {
+  assert.equal(shouldShowImitatorToggle({ kind: 'block', id: 1 }), true);
+  assert.equal(shouldShowImitatorToggle({ kind: 'object', cat: 1, code: 42 }), true);
+  assert.equal(shouldShowImitatorToggle({ kind: 'object', cat: 0, code: 1 }), false);
+  assert.equal(shouldShowImitatorToggle({ kind: 'object', cat: 1, code: 1 }), false);
+  assert.equal(shouldShowImitatorToggle({ kind: 'pipe' }), false);
+  assert.equal(shouldShowImitatorToggle({ kind: 'eraser' }), false);
+  assert.equal(shouldShowImitatorToggle(null), false);
 });

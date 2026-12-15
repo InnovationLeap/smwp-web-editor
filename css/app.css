@@ -20,7 +20,7 @@
   --top-2: #1a1e25;
   --canvas-bg: #0c0f14;
   --canvas-floor: #171b22;
-  --canvas-grid: rgba(255, 255, 255, .055);
+  --canvas-grid: rgba(255, 255, 255, .14);
   --canvas-room: rgba(91, 212, 122, .35);
   --canvas-unmapped: #7a2f57;
   --canvas-block: #3a4356;
@@ -54,7 +54,7 @@
   --top-2: #f2f5fa;
   --canvas-bg: #dfe4ec;
   --canvas-floor: #f4f6fa;
-  --canvas-grid: rgba(20, 30, 50, .10);
+  --canvas-grid: rgba(20, 30, 50, .18);
   --canvas-room: rgba(31, 157, 85, .45);
   --canvas-unmapped: #c06a93;
   --canvas-block: #b9c2d1;
@@ -233,7 +233,7 @@ body.has-recent { --recent-h: 40px; }
   display: flex;
   align-items: center;
   gap: 8px;
-  height: var(--recent-h);
+  min-height: 40px;
   padding: 0 10px;
   background: linear-gradient(var(--top-1), var(--top-2));
   border-bottom: 1px solid var(--line);
@@ -250,7 +250,6 @@ body.has-recent { --recent-h: 40px; }
   gap: 4px;
   min-width: 0;
   flex: 1 1 auto;
-  height: 100%;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -1102,6 +1101,18 @@ aside {
   .status-right { gap: 8px; }
   .status-variant-label { display: none; }
   .status-variant select { max-width: 96px; height: 20px; padding: 0 2px; font-size: 10px; }
+  .recent-bar {
+    height: auto;
+    min-height: 40px;
+    padding: 4px 10px;
+  }
+  .recent-items {
+    flex-wrap: wrap;
+    align-content: center;
+    height: auto;
+    overflow: visible;
+  }
+  .recent-sep { display: none; }
   .tool-chip { flex: 1 1 auto; }
   .status-dirty { padding: 0 4px; gap: 3px; font-size: 9px; }
   .status-mode { padding-left: 8px; font-size: 10px; }
