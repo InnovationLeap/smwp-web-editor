@@ -108,7 +108,6 @@ const state = {
     rectDrag: false,
   },
   clipboard: null,
-  autopairEnabled: true,
   autopairChoice: 0,
   autopairDrag: null,
   keyBindings: {},
@@ -227,7 +226,6 @@ const COLOR_ASSIST_KEY = 'smwp.colorAssist';
 const AUTOSOLID_KEY = 'smwp.autosolid';
 const SHOW_WATER_KEY = 'smwp.showWater';
 const OBJECT_OFFSET_KEY = 'smwp.objectOffset';
-const AUTOPAIR_KEY = 'smwp.autopair';
 const KEYBINDINGS_KEY = 'smwp.keybindings';
 const PAN_MODE_KEY = 'smwp.panMode';
 
@@ -245,7 +243,7 @@ function initRenderPrefs() {
     state.autosolid = localStorage.getItem(AUTOSOLID_KEY) === '1';
     state.showWater = localStorage.getItem(SHOW_WATER_KEY) !== '0';
     state.objOffset = localStorage.getItem(OBJECT_OFFSET_KEY) !== '0';
-    state.autopairEnabled = localStorage.getItem(AUTOPAIR_KEY) !== '0';
+    try { localStorage.removeItem('smwp.autopair'); } catch { /* 旧版自动配对开关偏好已废弃 */ }
     state.panMode = localStorage.getItem(PAN_MODE_KEY) === '1';
     loadKeyBindings();
     const hl = localStorage.getItem(HISTORY_LIMIT_KEY);
@@ -3280,13 +3278,13 @@ function selectBridgeTool(type) {
   if (!keepPaletteOpenForVariants(2, 25)) closeDrawersOnMobile();
 }
 
-/** 移动端选中带类型选择的工具时，先保留图库抽屉让用户设置类型。 */
+/** 移动端选中带类型选择的工具时，先保留物品库抽屉让用户设置类型。 */
 function keepPaletteOpenForVariants(cat, code) {
   if (cat === 2 && code === 32) return false;
   return variantSpecsFor(cat, code).length > 0;
 }
 
-/** 图库上方的当前工具类型选择器（龟壳类型、地刺方向、颜色等）。 */
+/** 物品库上方的当前工具类型选择器（龟壳类型、地刺方向、颜色等）。 */
 function renderVariantBar() {
   const bar = $('#variant-bar');
   if (!bar) return;
@@ -3340,7 +3338,7 @@ function renderVariantBar() {
   bar.appendChild(done);
 }
 
-/** 修改当前工具变体后刷新图库，但保持左侧列表滚动位置与输入焦点。 */
+/** 修改当前工具变体后刷新物品库，但保持左侧列表滚动位置与输入焦点。 */
 function renderPaletteKeepScroll() {
   const pal = $('#palette');
   const top = pal ? pal.scrollTop : 0;
@@ -3980,17 +3978,6 @@ function buildEditorPane() {
   autoSolidRow.appendChild(autoSolidBox);
   autoSolidRow.appendChild(document.createTextNode(t('editor.autosolid')));
   display.appendChild(autoSolidRow);
-  const autopairRow = document.createElement('label');
-  autopairRow.className = 'chk';
-  autopairRow.title = t('editor.autopairHint');
-  const autopairBox = document.createElement('input');
-  autopairBox.type = 'checkbox';
-  autopairBox.id = 'ed-autopair';
-  autopairBox.checked = state.autopairEnabled;
-  autopairBox.onchange = () => setAutopairEnabled(autopairBox.checked, { quiet: true });
-  autopairRow.appendChild(autopairBox);
-  autopairRow.appendChild(document.createTextNode(t('editor.autopair')));
-  display.appendChild(autopairRow);
   const delModeRow = document.createElement('label');
   delModeRow.className = 'chk';
   delModeRow.title = tMobile('editor.deleteModeHint');
@@ -6985,9 +6972,9 @@ function categoryColor(cat) {
   return { 0: '#b5563e', 1: '#3f7f6e', 2: '#4a5f9e', 3: '#9e8a3a', 4: '#5d6b3f', 6: '#7a4a8f' }[cat] || '#555';
 }
 
-/* ---- EDIT-12 方块自动配对：F12/按钮开关、组合按钮行、预览/落点、8/68 特例 ---- */
+/* ---- EDIT-12 方块自动配对：常开（无开关/快捷键）、组合按钮行、预览/落点、8/68 特例 ---- */
 function currentAutopairCheck() {
-  if (!state.autopairEnabled || state.selection.active || state.panMode) return null;
+  if (state.selection.active || state.panMode) return null;
   if (!state.tool || state.tool.kind !== 'block') return null;
   return autopairCheckFor(state.tool.id);
 }
@@ -7029,10 +7016,6 @@ function drawAutopairMini(canvas, cells) {
 
 function syncAutopairUI() {
   const bar = $('#autopair-bar');
-  const btn = $('#btn-autopair');
-  const box = $('#ed-autopair');
-  if (btn) btn.classList.toggle('active', !!state.autopairEnabled);
-  if (box) box.checked = !!state.autopairEnabled;
   if (!bar) return;
   const check = currentAutopairCheck();
   if (check && !autopairChoiceValid(check, state.autopairChoice)) state.autopairChoice = 0;
@@ -7084,18 +7067,6 @@ function syncAutopairUI() {
     const detail = g.cells.map(([dx, dy, id]) => `(${dx},${dy}) ${blockDisplayName(id)}`).join(' / ');
     addBtn(choice, t('autopair.group', { id: choice }) + ' — ' + detail, g.cells);
   }
-}
-
-function setAutopairEnabled(on, { quiet = false } = {}) {
-  state.autopairEnabled = !!on;
-  try { localStorage.setItem(AUTOPAIR_KEY, state.autopairEnabled ? '1' : '0'); } catch { /* ignore */ }
-  syncAutopairUI();
-  requestRender();
-  if (!quiet) toast(t(state.autopairEnabled ? 'autopair.on' : 'autopair.off'));
-}
-
-function toggleAutopair() {
-  setAutopairEnabled(!state.autopairEnabled);
 }
 
 /**
@@ -9306,7 +9277,6 @@ $('#btn-pan-mode').onclick = togglePanMode;
 $('#m-pan-mode').onclick = togglePanMode;
 $('#m-place-mode').onclick = toggleTouchPlaceMode;
 $('#btn-imitator').onclick = toggleImitatorMode;
-$('#btn-autopair').onclick = toggleAutopair;
 $('#imitator-block-input').onchange = (e) => setImitatorBlock(e.target.value);
 $('#sel-copy').onclick = () => copySelection();
 $('#sel-paste').onclick = () => pasteClipboard(1, 1);
@@ -9521,7 +9491,7 @@ function handleSidebarPointerMove(e) {
 /**
  * 固定/取消固定侧栏（桌面端）。固定后常驻并占据布局列；
  * 取消固定时若鼠标仍在侧栏内则保持临时展开，移开后自动收起。
- * collapsed=true 表示由顶栏「图库/属性」按钮主动收起，立即隐藏。
+ * collapsed=true 表示由顶栏「物品库/属性」按钮主动收起，立即隐藏。
  */
 function setSidebarPinned(side, pinned, { silent = false, collapsed = false } = {}) {
   const on = !!pinned;
@@ -9700,11 +9670,6 @@ window.addEventListener('keydown', (e) => {
   if (matchesKey(e, 'bgmToggle') && state.bgmAudio) {
     e.preventDefault();
     toggleBgmPreviewPause();
-    return;
-  }
-  if (matchesKey(e, 'autopair')) {
-    e.preventDefault();
-    if (!e.repeat) toggleAutopair();
     return;
   }
   if (inField) return;

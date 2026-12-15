@@ -1054,12 +1054,13 @@ test('PARAM-13 光照位映射：面板物品位号、共享位、额外 59–68
 });
 
 test('SET-07 快捷键配置：默认键位、冲突检测、保留键拒绝与持久化归一化', () => {
-  assert.equal(KEY_ACTIONS.length, 22);
+  assert.equal(KEY_ACTIONS.length, 21);
   const b = makeDefaultBindings();
   assert.equal(bindingLabel(b.undo), 'Ctrl+Z');
   assert.equal(bindingLabel(b.saveAs), 'Ctrl+Shift+S');
   assert.equal(bindingLabel(b.open), 'Ctrl+Alt+O');
-  assert.equal(bindingLabel(b.autopair), 'F12');
+  assert.equal(b.autopair, undefined, 'autopair toggle shortcut removed (always on)');
+  assert.equal(Object.values(b).some((x) => x.code === 'F12'), false, 'F12 no longer bound');
   assert.equal(bindingLabel(b.cpPrev), 'PgUp');
   assert.equal(bindingLabel(b.deleteMode), 'Delete');
   assert.equal(bindingLabel(b.accurateMove), 'Z');

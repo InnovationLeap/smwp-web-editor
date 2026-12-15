@@ -827,7 +827,7 @@ aside {
 
 
 /* 桌面端侧栏：默认贴近左右屏幕边缘自动展开、鼠标移开自动收起；
-   Pin 固定后常驻（占布局列），点击顶栏「图库/属性」按钮可收起。移动端抽屉不受影响。 */
+   Pin 固定后常驻（占布局列），点击顶栏「物品库/属性」按钮可收起。移动端抽屉不受影响。 */
 @media (min-width: 861px) {
   :root { --left-w: 306px; --right-w: 322px; }
   main { grid-template-columns: 0 minmax(0, 1fr) 0; }

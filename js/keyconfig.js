@@ -12,7 +12,6 @@ export const KEY_ACTIONS = [
   { id: 'saveAs', labelKey: 'key.saveAs', def: { ctrl: true, shift: true, alt: false, code: 'KeyS' } },
   { id: 'open', labelKey: 'key.open', def: { ctrl: true, shift: false, alt: true, code: 'KeyO' } },
   { id: 'bgmToggle', labelKey: 'key.bgmToggle', def: { ctrl: false, shift: false, alt: false, code: 'F8' } },
-  { id: 'autopair', labelKey: 'key.autopair', def: { ctrl: false, shift: false, alt: false, code: 'F12' } },
   { id: 'toggleBackground', labelKey: 'key.toggleBackground', def: { ctrl: false, shift: false, alt: false, code: 'F6' } },
   { id: 'resize', labelKey: 'key.resize', def: { ctrl: false, shift: false, alt: false, code: 'F7' } },
   { id: 'waterLevel', labelKey: 'key.waterLevel', def: { ctrl: false, shift: false, alt: false, code: 'F10' } },
