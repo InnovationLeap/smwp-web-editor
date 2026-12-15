@@ -11,7 +11,7 @@ import {
 } from '../js/level.js';
 import { readExtra, writeExtra, extraFields, toEditor, toStored, paletteCodes, palettePages, paletteSlots, paletteBlockSlots, paletteIconScale, PALETTE_ICON_REFERENCE, iconFor, isValidPlaceableObject, isValidObjectPlacement, storageLimitGuideLines, shouldShowImitatorToggle, setObjectOffsetCorrection, isObjectOffsetCorrected, editorWysiwygShift, isWysiwygGridSnapItem, placementEditorPos } from '../js/items.js';
 import { addHistoryEntry, listHistory, pruneHistory, clearHistory, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT } from '../js/history.js';
-import { FILL_MAX_CELLS, normalizeFillRect, floodFillCells } from '../js/fill.js';
+import { FILL_MAX_CELLS, normalizeFillRect, floodFillCells, shouldShowFillTools } from '../js/fill.js';
 import { ERASER_MODES, normalizeEraserMode, eraserModeForTool, eraserMatchesItem } from '../js/eraser.js';
 import { placementConflict, canDeleteScenery, canDeleteMark } from '../js/rules.js';
 import { orderCustomMusicFiles, parseListConfig, isAudioFileName } from '../js/music.js';
@@ -1495,6 +1495,16 @@ test('矩形填充与油漆桶：范围裁剪、4 邻域连通与超大区域保
   result = floodFillCells({ cols: 3, rows: 2, startX: 0, startY: 0, getCell: zero, maxCells: 6 });
   assert.equal(result.truncated, false);
   assert.equal(result.cells.length, 6);
+});
+
+test('填充工具仅在当前工具为方块时显示（模仿者不算方块）', () => {
+  assert.equal(shouldShowFillTools({ kind: 'block', id: 1 }), true);
+  assert.equal(shouldShowFillTools({ kind: 'object', cat: 1, code: 42 }), false);
+  assert.equal(shouldShowFillTools({ kind: 'object', cat: 0, code: 1 }), false);
+  assert.equal(shouldShowFillTools({ kind: 'object', cat: 2, code: 1 }), false);
+  assert.equal(shouldShowFillTools({ kind: 'pipe' }), false);
+  assert.equal(shouldShowFillTools({ kind: 'eraser' }), false);
+  assert.equal(shouldShowFillTools(null), false);
 });
 
 test('橡皮擦分类：默认跟随进入前的工具，按类别匹配物件', () => {

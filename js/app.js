@@ -19,7 +19,7 @@ import {
   addHistoryEntry, listHistory, clearHistory, getHistoryEntry, pruneHistory,
   DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT,
 } from './history.js';
-import { FILL_MAX_CELLS, normalizeFillRect, floodFillCells } from './fill.js';
+import { FILL_MAX_CELLS, normalizeFillRect, floodFillCells, shouldShowFillTools } from './fill.js';
 import { ERASER_MODES, normalizeEraserMode, eraserModeForTool, eraserMatchesItem } from './eraser.js';
 import { placementConflict, canDeleteScenery, canDeleteMark, itemEditorCell } from './rules.js';
 import { saveCustomMusicPack, loadCustomMusicPack, clearCustomMusicPack, orderCustomMusicFiles, isAudioFileName } from './music.js';
@@ -42,7 +42,7 @@ import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, 
 +/* 旧版 index.html 被缓存时可能加载到新版 app.js：关键新节点缺失会导致后续事件绑定中断。
  * 此时带时间戳强制重载一次，拿到与脚本匹配的页面；若仍缺失则继续执行（事件绑定均有空值保护）。 */
 (function refreshIfStaleMarkup() {
-  const required = ['btn-fill-rect', 'm-fill-rect', 'btn-fill-bucket', 'm-fill-bucket', 'eraser-menu', 'eraser-menu-backdrop', 'fill-badge'];
+  const required = ['btn-fill-rect', 'm-fill-rect', 'btn-fill-bucket', 'm-fill-bucket', 'eraser-menu', 'eraser-menu-backdrop', 'fill-badge', 'm-select', 'view-menu', 'view-menu-backdrop'];
   if (required.every((id) => document.getElementById(id))) return;
   try {
     const url = new URL(location.href);
@@ -423,6 +423,7 @@ function markToolSelected() {
   }
   updateImitatorUI();
   updateEraserButtons();
+  updateFillUI();
   syncAutopairUI();
   state.storageLimitHoverKey = '';
   recordRecentTool();
@@ -2159,6 +2160,7 @@ function setDeleteMode(on) {
   state.deleteMode = !!on;
   if (state.deleteMode) {
     closeEraserMenu();
+    closeViewMenu();
     if (state.panMode) setPanMode(false, { quiet: true });
     if (state.selection.active) exitSelectionMode(false);
     if (state.fillMode) setFillMode(null, { quiet: true });
@@ -2215,6 +2217,7 @@ function setPanMode(on, { quiet = false } = {}) {
   try { localStorage.setItem(PAN_MODE_KEY, next ? '1' : '0'); } catch { /* ignore */ }
   if (next) {
     closeEraserMenu();
+    closeViewMenu();
     cancelPendingClick();
     state.lastPointerDown = null;
     cancelRegionDrag();
@@ -2246,18 +2249,20 @@ const FILL_BUTTONS = [
 
 function updateFillUI() {
   const mode = state.fillMode === 'rect' || state.fillMode === 'bucket' ? state.fillMode : null;
+  const showFill = shouldShowFillTools(state.tool);
   for (const [topSel, mobileSel, key] of FILL_BUTTONS) {
     for (const sel of [topSel, mobileSel]) {
       const btn = $(sel);
       if (!btn) continue;
       const on = mode === key;
+      btn.hidden = !showFill;
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
   }
   const badge = $('#fill-badge');
   if (badge) {
-    const show = mode !== null;
+    const show = mode !== null && showFill;
     badge.classList.toggle('hidden', !show);
     if (show) badge.textContent = t(mode === 'rect' ? 'fill.badge.rect' : 'fill.badge.bucket');
   }
@@ -2269,6 +2274,7 @@ function updateFillUI() {
 /** 进入填充模式前退出与摆放互斥的模式/未完成手势。 */
 function clearOtherModesForFill() {
   closeEraserMenu();
+  closeViewMenu();
   cancelFillDrag();
   if (state.panMode) setPanMode(false, { quiet: true });
   if (state.selection.active) exitSelectionMode(false);
@@ -2441,6 +2447,63 @@ function updateZoomLabel() {
   if (label) label.textContent = text;
   const statusZoom = $('#status-zoom');
   if (statusZoom) statusZoom.textContent = text;
+  const menuZoom = $('#view-menu-zoom');
+  if (menuZoom) menuZoom.textContent = text;
+}
+
+/* ---------- 视图与缩放菜单（移动端右下角按钮列移出的缩放/适应入口） ---------- */
+
+function isViewMenuOpen() {
+  const menu = $('#view-menu');
+  return !!menu && !menu.classList.contains('hidden');
+}
+
+function syncViewMenuExpanded() {
+  const trigger = $('#status-zoom');
+  if (trigger) trigger.setAttribute('aria-expanded', isViewMenuOpen() ? 'true' : 'false');
+}
+
+function openViewMenu() {
+  const menu = $('#view-menu');
+  const backdrop = $('#view-menu-backdrop');
+  if (!menu || !backdrop) return;
+  closeEraserMenu();
+  backdrop.classList.remove('hidden');
+  menu.classList.remove('hidden');
+  updateZoomLabel();
+  syncViewMenuExpanded();
+  const first = menu.querySelector('.view-menu-item');
+  if (first && typeof first.focus === 'function') {
+    try { first.focus({ preventScroll: true }); } catch { /* ignore */ }
+  }
+}
+
+function closeViewMenu({ restoreFocus = false } = {}) {
+  const menu = $('#view-menu');
+  const backdrop = $('#view-menu-backdrop');
+  if (backdrop) backdrop.classList.add('hidden');
+  if (!menu || menu.classList.contains('hidden')) { syncViewMenuExpanded(); return; }
+  const hadFocus = menu.contains(document.activeElement);
+  menu.classList.add('hidden');
+  syncViewMenuExpanded();
+  if (restoreFocus || hadFocus) {
+    const trigger = $('#status-zoom');
+    if (trigger && typeof trigger.focus === 'function') {
+      try { trigger.focus({ preventScroll: true }); } catch { /* ignore */ }
+    }
+  }
+}
+
+function toggleViewMenu() {
+  if (isViewMenuOpen()) closeViewMenu({ restoreFocus: true });
+  else openViewMenu();
+}
+
+function runViewMenuAction(action) {
+  if (action === 'zoomIn') zoomBy(1.25);
+  else if (action === 'zoomOut') zoomBy(0.8);
+  else if (action === 'fit') fitView();
+  closeViewMenu();
 }
 
 /** 底部状态栏的模式标签：摆放 / 平移 / 选区（含匹配模式）/ 删除。 */
@@ -8531,8 +8594,12 @@ function hasSelectionContent() {
 function updateSelectionUI() {
   const sel = state.selection;
   const bar = $('#selection-bar');
-  const btn = $('#btn-select');
-  if (btn) btn.classList.toggle('active', sel.active);
+  for (const btn of [$('#btn-select'), $('#m-select')]) {
+    if (!btn) continue;
+    btn.classList.toggle('active', sel.active);
+    btn.setAttribute('aria-pressed', sel.active ? 'true' : 'false');
+  }
+  document.body.classList.toggle('selection-active', !!sel.active);
   if (!bar) return;
   if (!sel.active) { bar.classList.add('hidden'); return; }
   bar.classList.remove('hidden');
@@ -8564,6 +8631,7 @@ function enterSelectionMode() {
   const sel = state.selection;
   if (sel.active) return;
   closeEraserMenu();
+  closeViewMenu();
   if (state.panMode) setPanMode(false, { quiet: true });
   const category = selectionCatForTool();
   cancelPendingClick();
@@ -8592,7 +8660,7 @@ function enterSelectionMode() {
   updateSelectionUI();
   updateStatus();
   requestRender();
-  toast(t('sel.enter', { cat: t('sel.cat.' + category), mode: t('sel.mode.any') }));
+  toast(tMobile('sel.enter', { cat: t('sel.cat.' + category), mode: t('sel.mode.any') }));
 }
 
 function exitSelectionMode(showToast = true) {
@@ -9884,6 +9952,7 @@ function buildEraserMenu() {
 function openEraserMenu(anchor) {
   const menu = $('#eraser-menu');
   if (!menu) return;
+  closeViewMenu();
   eraserMenuAnchorBtn = anchor || visibleEraserButton();
   buildEraserMenu();
   const backdrop = $('#eraser-menu-backdrop');
@@ -9996,6 +10065,7 @@ function updateEraserButtons() {
 }
 
 function toggleEraser(anchor) {
+  closeViewMenu();
   if (state.pipeWizard) cancelPipeWizard(false);
   if (state.tool && state.tool.kind === 'eraser') {
     if (isEraserMenuOpen()) closeEraserMenu();
@@ -11104,6 +11174,7 @@ bindDomHandler('#chk-solid', 'onchange', (e) => setShowSolid(e.target.checked));
 bindDomHandler('#btn-select', 'onclick', toggleSelectionMode);
 bindDomHandler('#btn-pan-mode', 'onclick', togglePanMode);
 bindDomHandler('#m-pan-mode', 'onclick', togglePanMode);
+bindDomHandler('#m-select', 'onclick', toggleSelectionMode);
 bindDomHandler('#m-place-mode', 'onclick', toggleTouchPlaceMode);
 bindDomHandler('#btn-imitator', 'onclick', toggleImitatorMode);
 bindDomHandler('#m-imitator', 'onclick', toggleImitatorMode);
@@ -11115,6 +11186,12 @@ bindDomHandler('#sel-exit', 'onclick', () => exitSelectionMode());
 bindDomHandler('#btn-eraser', 'onclick', (e) => toggleEraser(e.currentTarget));
 bindDomHandler('#m-eraser', 'onclick', (e) => toggleEraser(e.currentTarget));
 bindDomHandler('#eraser-menu-backdrop', 'onclick', () => closeEraserMenu());
+bindDomHandler('#status-zoom', 'onclick', toggleViewMenu);
+bindDomHandler('#view-menu-backdrop', 'onclick', () => closeViewMenu());
+bindDomHandler('#view-menu', 'onclick', (e) => {
+  const item = e.target && e.target.closest ? e.target.closest('[data-view-action]') : null;
+  if (item) runViewMenuAction(item.getAttribute('data-view-action'));
+});
 bindDomHandler('#btn-fill-rect', 'onclick', () => toggleFillMode('rect'));
 bindDomHandler('#m-fill-rect', 'onclick', () => toggleFillMode('rect'));
 bindDomHandler('#btn-fill-bucket', 'onclick', () => toggleFillMode('bucket'));
@@ -11140,9 +11217,6 @@ document.addEventListener('pointerdown', (e) => {
 }, true);
 bindDomHandler('#m-undo', 'onclick', undo);
 bindDomHandler('#m-redo', 'onclick', redo);
-bindDomHandler('#m-fit', 'onclick', fitView);
-bindDomHandler('#m-zoom-in', 'onclick', () => zoomBy(1.25));
-bindDomHandler('#m-zoom-out', 'onclick', () => zoomBy(0.8));
 
 function zoomBy(factor) {
   const rect = canvas.getBoundingClientRect();
@@ -11412,6 +11486,7 @@ function initSidebarPrefs() {
 
 function onLangChange() {
   closeEraserMenu();
+  closeViewMenu();
   updateDocumentTitle();
   updateSelectionUI();
   updateDeleteModeUI();
@@ -11493,7 +11568,13 @@ stage.addEventListener('drop', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && isEraserMenuOpen()) { e.preventDefault(); closeEraserMenu(); return; }
+  if (e.key === 'Escape' && (isViewMenuOpen() || isEraserMenuOpen())) {
+    e.preventDefault();
+    if (isViewMenuOpen()) closeViewMenu({ restoreFocus: true });
+    else closeEraserMenu();
+    return;
+  }
+  if (isViewMenuOpen() && e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Tab') closeViewMenu();
   // 移动端移除键盘快捷键功能（软键盘/外接键盘均不触发编辑器快捷键）
   if (isMobileTouchUi()) return;
   if (state.keyCapture) { handleKeyCapture(e); return; }
@@ -11728,6 +11809,7 @@ window.addEventListener('blur', () => {
   cancelRegionDrag();
   cancelFillDrag();
   closeEraserMenu();
+  closeViewMenu();
   if (state.scrollKeys) state.scrollKeys.clear();
   if (state.waterSession) finishWaterSession();
   state.waterKeys.clear();
@@ -11757,6 +11839,7 @@ window.addEventListener('beforeunload', (e) => {
 let paletteResizeTimer = 0;
 window.addEventListener('resize', () => {
   closeEraserMenu();
+  closeViewMenu();
   requestRender();
   const nowMobile = isMobileLayout();
   if (nowMobile !== sidebarWasMobile) {

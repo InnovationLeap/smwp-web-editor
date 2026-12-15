@@ -5,6 +5,11 @@
 /** 单次填充的最大格数，避免在超大地图上误触整图填充导致页面卡死。 */
 export const FILL_MAX_CELLS = 100000;
 
+/** 矩形填充/油漆桶只在当前选中方块工具时显示；模仿者不算方块工具。 */
+export function shouldShowFillTools(tool) {
+  return !!(tool && typeof tool === 'object' && tool.kind === 'block');
+}
+
 /**
  * 把拖拽起止格限制在方块房间内并规范化为左上/右下包含式矩形。
  * 起止均会被限制到 [0, cols-1] / [0, rows-1]；没有可用区域时返回 null。

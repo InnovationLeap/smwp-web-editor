@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261215ce">
+<link rel="stylesheet" href="css/app.css?v=20261215ch">
 </head>
 <body>
 <header id="topbar">
@@ -61,7 +61,7 @@
     <span id="zoom-label" class="mono">100%</span>
     <label class="chk"><input type="checkbox" id="chk-icons" checked><span data-i18n="btn.icons">图标</span></label>
     <label class="chk"><input type="checkbox" id="chk-solid" checked><span data-i18n="btn.solid">实心</span></label>
-    <button id="btn-select" data-i18n-title="btn.selectHint" data-i18n-aria="btn.select">
+    <button id="btn-select" data-i18n-title="btn.selectHint" data-i18n-aria="btn.select" aria-pressed="false">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 2"/><path d="M9 9h6v6H9z"/></svg>
       <span data-i18n="btn.select">选区</span>
     </button>
@@ -131,21 +131,26 @@
     </div>
     <div id="autopair-bar" class="autopair-bar hidden"></div>
     <div id="drop" class="drop" data-i18n="drop.hint">松开以读取关卡文件</div>
-    <div id="stage-tools" class="stage-tools">
-      <button id="m-imitator" class="icon-btn" hidden data-i18n-title="btn.imitatorHint" data-i18n-aria="btn.imitator">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16v-4H4z"/><path d="M7 16V8l5-4 5 4v8"/><path d="M10 20v-5h4v5"/></svg>
+    <div id="stage-tools-left" class="stage-tools-left">
+      <button id="m-fill-bucket" class="icon-btn" data-i18n-title="btn.fillBucketHint" data-i18n-aria="btn.fillBucket" aria-pressed="false">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2a2 2 0 0 0 2.8 0L19 11Z"/><path d="m5 2 5 5"/><path d="M2 13h15"/><path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/></svg>
       </button>
       <button id="m-fill-rect" class="icon-btn" data-i18n-title="btn.fillRectHint" data-i18n-aria="btn.fillRect" aria-pressed="false">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M7 17 17 7M7 12 12 7M12 17l5-5"/></svg>
       </button>
-      <button id="m-fill-bucket" class="icon-btn" data-i18n-title="btn.fillBucketHint" data-i18n-aria="btn.fillBucket" aria-pressed="false">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2a2 2 0 0 0 2.8 0L19 11Z"/><path d="m5 2 5 5"/><path d="M2 13h15"/><path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/></svg>
+      <button id="m-imitator" class="icon-btn" hidden data-i18n-title="btn.imitatorHint" data-i18n-aria="btn.imitator">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16v-4H4z"/><path d="M7 16V8l5-4 5 4v8"/><path d="M10 20v-5h4v5"/></svg>
       </button>
+    </div>
+    <div id="stage-tools" class="stage-tools">
       <button id="m-place-mode" class="icon-btn place-mode-btn" data-i18n-title="touch.mode.buttonTitle" data-i18n-aria="touch.mode.buttonTitle">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.2"/></svg>
       </button>
       <button id="m-pan-mode" class="icon-btn pan-btn" data-i18n-title="btn.panHint" data-i18n-aria="btn.pan">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>
+      </button>
+      <button id="m-select" class="icon-btn" data-i18n-title="btn.selectHint" data-i18n-aria="btn.select" aria-pressed="false">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 2"/><path d="M9 9h6v6H9z"/></svg>
       </button>
       <button id="m-eraser" class="icon-btn eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser" aria-haspopup="menu" aria-expanded="false" aria-controls="eraser-menu">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 21-4-4a2 2 0 0 1 0-2.8L14 3a2 2 0 0 1 2.8 0l4.2 4.2a2 2 0 0 1 0 2.8L10 21z"/><path d="m10.5 6.5 7 7"/><path d="M7 21h14"/></svg>
@@ -155,15 +160,6 @@
       </button>
       <button id="m-redo" class="icon-btn" data-i18n-title="btn.redo" data-i18n-aria="btn.redo">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5"/><path d="M20 12h-9a6 6 0 0 0-6 6v1"/></svg>
-      </button>
-      <button id="m-fit" class="icon-btn" data-i18n-title="btn.fit" data-i18n-aria="btn.fit">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
-      </button>
-      <button id="m-zoom-in" class="icon-btn" data-i18n-title="btn.zoomIn" data-i18n-aria="btn.zoomIn">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M11 8v6M8 11h6M20 20l-3.5-3.5"/></svg>
-      </button>
-      <button id="m-zoom-out" class="icon-btn" data-i18n-title="btn.zoomOut" data-i18n-aria="btn.zoomOut">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M8 11h6M20 20l-3.5-3.5"/></svg>
       </button>
     </div>
     <div id="wizard-panel" class="wizard-panel hidden" role="region" aria-live="polite"></div>
@@ -198,7 +194,7 @@
     <span id="status-file" class="status-file"></span>
     <span id="status-dirty" class="status-dirty hidden"></span>
     <span id="status-cell" class="status-cell hidden"></span>
-    <span id="status-zoom" class="status-zoom"></span>
+    <button id="status-zoom" class="status-zoom" type="button" data-i18n-title="view.menuTitle" data-i18n-aria="view.menuTitle" aria-haspopup="menu" aria-expanded="false" aria-controls="view-menu"></button>
     <span id="status-mode" class="status-mode"></span>
   </div>
 </footer>
@@ -222,8 +218,28 @@
 </div>
 <div id="eraser-menu-backdrop" class="eraser-menu-backdrop hidden"></div>
 <div id="eraser-menu" class="eraser-menu hidden" role="menu" data-i18n-aria="eraser.menuTitle"></div>
+<div id="view-menu-backdrop" class="eraser-menu-backdrop view-menu-backdrop hidden"></div>
+<div id="view-menu" class="eraser-menu view-menu hidden" role="menu" data-i18n-aria="view.menuTitle">
+  <div class="view-menu-head">
+    <span data-i18n="view.menuTitle">视图与缩放</span>
+    <span id="view-menu-zoom" class="view-menu-zoom"></span>
+  </div>
+  <button type="button" class="eraser-menu-item view-menu-item" data-view-action="zoomIn" role="menuitem" data-i18n-aria="btn.zoomIn">
+    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M11 8v6M8 11h6M20 20l-3.5-3.5"/></svg>
+    <span data-i18n="btn.zoomIn">放大</span>
+  </button>
+  <button type="button" class="eraser-menu-item view-menu-item" data-view-action="zoomOut" role="menuitem" data-i18n-aria="btn.zoomOut">
+    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M8 11h6M20 20l-3.5-3.5"/></svg>
+    <span data-i18n="btn.zoomOut">缩小</span>
+  </button>
+  <div class="eraser-menu-sep"></div>
+  <button type="button" class="eraser-menu-item view-menu-item" data-view-action="fit" role="menuitem" data-i18n-aria="btn.fit">
+    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+    <span data-i18n="btn.fit">适应</span>
+  </button>
+</div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261215ce"></script>
-<script type="module" src="js/app.js?v=20261215ce"></script>
+<script src="js/manifest.js?v=20261215ch"></script>
+<script type="module" src="js/app.js?v=20261215ch"></script>
 </body>
 </html>
