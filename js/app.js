@@ -42,7 +42,7 @@ import { RECENT_LIMIT, recentEntryKey, normalizeRecentState, recordRecentUsage, 
 +/* 旧版 index.html 被缓存时可能加载到新版 app.js：关键新节点缺失会导致后续事件绑定中断。
  * 此时带时间戳强制重载一次，拿到与脚本匹配的页面；若仍缺失则继续执行（事件绑定均有空值保护）。 */
 (function refreshIfStaleMarkup() {
-  const required = ['btn-fill-rect', 'm-fill-rect', 'btn-fill-bucket', 'm-fill-bucket', 'eraser-menu', 'eraser-menu-backdrop', 'fill-badge', 'm-select', 'view-menu', 'view-menu-backdrop'];
+  const required = ['btn-fill-rect', 'm-fill-rect', 'btn-fill-bucket', 'm-fill-bucket', 'eraser-menu', 'eraser-menu-backdrop', 'fill-badge', 'm-select', 'view-menu', 'view-menu-backdrop', 'sel-delete'];
   if (required.every((id) => document.getElementById(id))) return;
   try {
     const url = new URL(location.href);
@@ -77,7 +77,7 @@ const BG_BASE = new URL('assets/backgrounds/', document.baseURI).href;
 const SHEET_URL = `${SPRITE_BASE}s_blocks_sheet/0.png`;
 const CELL = 32;
 const THEME_KEY = 'smwp.theme';
-const TOUCH_PLACE_MODE_KEY = 'smwp.touchPlaceMode';
+const TOUCH_PLACE_MODE_KEY = 'smwp.touchPlaceMode'; // 旧版持久化键，仅用于加载时清理
 const RECENT_ITEMS_KEY = 'smwp.recentItems';
 const RECENT_CELL = 32;
 
@@ -8614,6 +8614,8 @@ function updateSelectionUI() {
   if (copyBtn) copyBtn.disabled = !hasSelectionContent();
   const pasteBtn = $('#sel-paste');
   if (pasteBtn) pasteBtn.disabled = !state.clipboard;
+  const deleteBtn = $('#sel-delete');
+  if (deleteBtn) deleteBtn.disabled = !hasSelectionContent();
   syncAutopairUI();
 }
 
@@ -10479,11 +10481,10 @@ function isFineTouchModeActive(selectionMove = false) {
 }
 
 function loadTouchPlaceModePref() {
-  try {
-    state.touchPlaceMode = localStorage.getItem(TOUCH_PLACE_MODE_KEY) === 'fine' ? 'fine' : 'slide';
-  } catch {
-    state.touchPlaceMode = 'slide';
-  }
+  // 精细摆放默认关闭：每次页面加载都从滑动摆放开始，不沿用上次会话的精细模式；
+  // 同时清理旧版持久化的 key，避免旧设备继续被恢复为精细模式。
+  state.touchPlaceMode = 'slide';
+  try { localStorage.removeItem(TOUCH_PLACE_MODE_KEY); } catch { /* ignore */ }
   updateTouchPlaceModeUI();
 }
 
@@ -10499,11 +10500,8 @@ function updateTouchPlaceModeUI() {
   }
 }
 
-function setTouchPlaceMode(mode, { quiet = false, persist = true } = {}) {
+function setTouchPlaceMode(mode, { quiet = false } = {}) {
   const next = mode === 'fine' ? 'fine' : 'slide';
-  if (persist) {
-    try { localStorage.setItem(TOUCH_PLACE_MODE_KEY, next); } catch { /* ignore */ }
-  }
   if (state.touchPlaceMode === next) { updateTouchPlaceModeUI(); return; }
   state.touchPlaceMode = next;
   cancelFineTouchGesture({ suppress: true });
@@ -11200,6 +11198,7 @@ bindDomHandler('#m-imitator', 'onclick', toggleImitatorMode);
 bindDomHandler('#imitator-block-input', 'onchange', (e) => setImitatorBlock(e.target.value));
 bindDomHandler('#sel-copy', 'onclick', () => copySelection());
 bindDomHandler('#sel-paste', 'onclick', () => pasteClipboard(1, 1));
+bindDomHandler('#sel-delete', 'onclick', () => deleteSelection());
 bindDomHandler('#sel-mode', 'onclick', () => cycleSelectionModeType());
 bindDomHandler('#sel-exit', 'onclick', () => exitSelectionMode());
 bindDomHandler('#btn-eraser', 'onclick', (e) => toggleEraser(e.currentTarget));
