@@ -966,8 +966,8 @@ aside {
   #btn-undo, #btn-redo, #btn-fit,
   #zoom-label, #topbar .chk { display: none; }
   .group.edit-actions { display: none; }
-  #btn-palette > span, #btn-props > span { display: none; }
-  #btn-palette, #btn-props { gap: 0; padding: 5px 8px; }
+  #btn-palette > span, #btn-props > span, #btn-about > span { display: none; }
+  #btn-palette, #btn-props, #btn-about { gap: 0; padding: 5px 8px; }
   #topbar { gap: 4px; }
   #topbar .group { gap: 4px; }
   #topbar .group button { font-size: 11px; padding: 4px 6px; }
@@ -1029,3 +1029,8 @@ aside {
   .toast { bottom: calc(20px + env(safe-area-inset-bottom)); max-width: 86vw; }
   .field { grid-template-columns: 92px minmax(0, 1fr); }
 }
+
+/* ---------- about dialog ---------- */
+.about-body p { margin: 0 0 10px; line-height: 1.65; }
+.about-body p:last-child { margin-bottom: 0; }
+.about-link a { color: var(--accent); word-break: break-all; text-decoration: underline; }

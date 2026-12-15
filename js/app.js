@@ -2285,6 +2285,29 @@ function openModal({ title, body = '', actions = [], dismissible = true, onDismi
   return modal;
 }
 
+function openAboutDialog() {
+  const body = document.createElement('div');
+  body.className = 'about-body';
+  const desc = document.createElement('p');
+  desc.textContent = t('about.desc');
+  body.appendChild(desc);
+  const linkRow = document.createElement('p');
+  linkRow.className = 'about-link';
+  linkRow.appendChild(document.createTextNode(`${t('about.official')}：`));
+  const link = document.createElement('a');
+  link.href = 'https://smwp.marioforever.net/';
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = 'https://smwp.marioforever.net/';
+  linkRow.appendChild(link);
+  body.appendChild(linkRow);
+  openModal({
+    title: t('about.title'),
+    body,
+    actions: [{ label: t('ui.close'), kind: 'primary' }],
+  });
+}
+
 function confirmModal(message, opts = {}) {
   return new Promise((resolve) => {
     let done = false;
@@ -9867,6 +9890,7 @@ $('#btn-eraser').onclick = toggleEraser;
 $('#m-eraser').onclick = toggleEraser;
 $('#btn-palette').onclick = () => toggleSidebar('left');
 $('#btn-props').onclick = () => toggleSidebar('right');
+$('#btn-about').onclick = openAboutDialog;
 $('#pin-left').onclick = () => toggleSidebarPin('left');
 $('#pin-right').onclick = () => toggleSidebarPin('right');
 window.addEventListener('pointermove', handleSidebarPointerMove, { passive: true });
