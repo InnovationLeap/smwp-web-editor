@@ -122,6 +122,7 @@ const state = {
   stroke: null,
   panning: null,
   spaceDown: false,
+  panMode: false,
   touchPointers: new Map(),
   pinch: null,
   pendingClick: null,
@@ -219,6 +220,7 @@ const SHOW_WATER_KEY = 'smwp.showWater';
 const OBJECT_OFFSET_KEY = 'smwp.objectOffset';
 const AUTOPAIR_KEY = 'smwp.autopair';
 const KEYBINDINGS_KEY = 'smwp.keybindings';
+const PAN_MODE_KEY = 'smwp.panMode';
 
 function initRenderPrefs() {
   try {
@@ -235,6 +237,7 @@ function initRenderPrefs() {
     state.showWater = localStorage.getItem(SHOW_WATER_KEY) !== '0';
     state.objOffset = localStorage.getItem(OBJECT_OFFSET_KEY) !== '0';
     state.autopairEnabled = localStorage.getItem(AUTOPAIR_KEY) !== '0';
+    state.panMode = localStorage.getItem(PAN_MODE_KEY) === '1';
     loadKeyBindings();
     const hl = localStorage.getItem(HISTORY_LIMIT_KEY);
     if (hl != null && Number.isFinite(Number(hl))) state.historyLimit = Math.max(0, Math.min(50, Math.trunc(Number(hl))));
@@ -329,6 +332,7 @@ function setShowWater(on) {
 }
 
 function markToolSelected() {
+  if (state.panMode) setPanMode(false, { quiet: true });
   state.toolReadyAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 260;
   state.flameWizard = null;
   if (state.selection.active) exitSelectionMode(false);
@@ -1225,6 +1229,7 @@ function updateDeleteModeUI() {
 function setDeleteMode(on) {
   state.deleteMode = !!on;
   if (state.deleteMode) {
+    if (state.panMode) setPanMode(false, { quiet: true });
     if (state.selection.active) exitSelectionMode(false);
     cancelPendingClick();
     cancelRegionDrag();
@@ -1245,6 +1250,55 @@ async function requestToggleDeleteMode() {
     if (ok) setDeleteMode(true);
     else updateDeleteModeUI();
   }
+}
+
+/* ---------- 摆放 / 平移模式 ---------- */
+
+function updatePanModeUI() {
+  const on = !!state.panMode;
+  canvas.classList.toggle('pan-mode', on);
+  for (const btn of [$('#btn-pan-mode'), $('#m-pan-mode')]) {
+    if (!btn) continue;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.title = t(on ? 'btn.panHintOn' : 'btn.panHint');
+  }
+  const badge = $('#pan-badge');
+  if (badge) badge.classList.toggle('hidden', !on);
+  if (!on) canvas.classList.remove('grab');
+  syncAutopairUI();
+  updateStatus();
+  requestRender();
+}
+
+/**
+ * 切换「摆放物品 / 拖动平移镜头」。
+ * 开启后左键与单指拖动只平移视图，不摆放、不选中、不删除；右键与中键单击动作也停用。
+ * 选择工具/选区/删除模式会自动退回摆放模式。
+ */
+function setPanMode(on, { quiet = false } = {}) {
+  const next = !!on;
+  state.panMode = next;
+  try { localStorage.setItem(PAN_MODE_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+  if (next) {
+    cancelPendingClick();
+    state.lastPointerDown = null;
+    cancelRegionDrag();
+    if (state.selection.active) exitSelectionMode(false);
+    if (state.deleteMode) { state.deleteMode = false; updateDeleteModeUI(); }
+    if (state.accurate) endAccurateMove();
+    state.eHeld = false;
+    state.middleClick = null;
+    state.pointerDown = false;
+    state.suppressClick = false;
+    canvas.classList.remove('grab');
+  }
+  updatePanModeUI();
+  if (!quiet) toast(t(next ? 'pan.on' : 'pan.off'));
+}
+
+function togglePanMode() {
+  setPanMode(!state.panMode);
 }
 
 /* ---------- 代码显示 ---------- */
@@ -1367,6 +1421,7 @@ function updateStatus(extra = '') {
     `${Math.round(state.view.scale * 100)}%`,
     t('status.cell', { cx: state.hover.cx, cy: state.hover.cy }),
   ];
+  if (state.panMode) parts.push(t('pan.status'));
   if (extra) parts.push(extra);
   $('#status').textContent = parts.join(' · ');
 }
@@ -6049,7 +6104,7 @@ function categoryColor(cat) {
 
 /* ---- EDIT-12 方块自动配对：F12/按钮开关、组合按钮行、预览/落点、8/68 特例 ---- */
 function currentAutopairCheck() {
-  if (!state.autopairEnabled || state.selection.active) return null;
+  if (!state.autopairEnabled || state.selection.active || state.panMode) return null;
   if (!state.tool || state.tool.kind !== 'block') return null;
   return autopairCheckFor(state.tool.id);
 }
@@ -6210,7 +6265,7 @@ function drawAutopairHover(lv, cx, cy) {
 
 function drawHover(lv) {
   const { cx, cy } = state.hover;
-  if (cx < 0 || cy < 0 || !state.tool) return;
+  if (state.panMode || cx < 0 || cy < 0 || !state.tool) return;
   const colors = canvasColors();
   const scale = state.view.scale;
   if (state.tool.kind === 'pipe') return;
@@ -6404,6 +6459,7 @@ function resetSelectionState() {
 function enterSelectionMode() {
   const sel = state.selection;
   if (sel.active) return;
+  if (state.panMode) setPanMode(false, { quiet: true });
   const category = selectionCatForTool();
   cancelPendingClick();
   cancelRegionDrag();
@@ -7641,8 +7697,15 @@ canvas.addEventListener('pointerdown', (e) => {
   const { cx, cy } = cellAt(world.x, world.y);
   state.mouseWorld = { x: world.x, y: world.y };
 
-  if (e.button === 1 || state.spaceDown || (e.button === 2 && e.altKey)) {
-    if (e.button === 1 && !state.spaceDown) state.middleClick = { x: e.clientX, y: e.clientY, moved: false };
+  const panGesture = e.button === 1 || state.spaceDown || (e.button === 2 && e.altKey)
+    || (state.panMode && (e.button === 0 || e.pointerType === 'touch'));
+  if (panGesture) {
+    if (state.panMode) {
+      cancelPendingClick();
+      state.lastPointerDown = null;
+    }
+    if (e.button === 1 && !state.spaceDown && !state.panMode) state.middleClick = { x: e.clientX, y: e.clientY, moved: false };
+    if (e.button === 0 || e.pointerType === 'touch') state.pointerDown = true;
     state.panning = { x: e.clientX, y: e.clientY, vx: state.view.x, vy: state.view.y };
     canvas.classList.add('panning');
     return;
@@ -7722,6 +7785,7 @@ canvas.addEventListener('pointerdown', (e) => {
       });
     }
   } else if (e.button === 2) {
+    if (state.panMode) return;
     handleRightClick(cx, cy);
   }
 });
@@ -7772,7 +7836,7 @@ canvas.addEventListener('pointermove', (e) => {
     requestRender();
   }
   if (!state.itemDrag) {
-    const over = state.eHeld && itemsInCell(cx, cy).some(isEDragItem);
+    const over = !state.panMode && state.eHeld && itemsInCell(cx, cy).some(isEDragItem);
     canvas.classList.toggle('grab', !!over);
   }
   if (state.regionDrag) {
@@ -7901,6 +7965,7 @@ canvas.addEventListener('wheel', (e) => {
 
 canvas.addEventListener('dblclick', (e) => {
   if (!state.level) return;
+  if (state.panMode) return;
   if (state.selection.active) return;
   const world = screenToWorld(e.clientX, e.clientY);
   const { cx, cy } = cellAt(world.x, world.y);
@@ -7932,6 +7997,8 @@ $('#chk-grid').onchange = (e) => { state.showGrid = e.target.checked; requestRen
 $('#chk-icons').onchange = (e) => { state.showIcons = e.target.checked; requestRender(); };
 $('#chk-solid').onchange = (e) => setShowSolid(e.target.checked);
 $('#btn-select').onclick = toggleSelectionMode;
+$('#btn-pan-mode').onclick = togglePanMode;
+$('#m-pan-mode').onclick = togglePanMode;
 $('#btn-imitator').onclick = toggleImitatorMode;
 $('#btn-autopair').onclick = toggleAutopair;
 $('#imitator-block-input').onchange = (e) => setImitatorBlock(e.target.value);
@@ -8040,6 +8107,7 @@ function onLangChange() {
   updateSelectionUI();
   updateDeleteModeUI();
   updateImitatorUI();
+  updatePanModeUI();
   updateThemeButton();
   buildLevelPane();
   buildEditorPane();
@@ -8317,6 +8385,8 @@ window.addEventListener('blur', () => {
   state.eHeld = false;
   cancelItemDrag();
   canvas.classList.remove('grab');
+  state.panning = null;
+  canvas.classList.remove('panning');
   state.spaceDown = false;
   canvas.classList.remove('pan');
   cancelPendingClick();
@@ -8358,6 +8428,7 @@ buildEditorPane();
 buildItemPane();
 renderCheck();
 renderPalette();
+updatePanModeUI();
 updateUndoButtons();
 loop();
 
@@ -8386,6 +8457,8 @@ globalThis.SMWP_EDITOR = {
   selectItem,
   eraseAt,
   toggleEraser,
+  setPanMode,
+  togglePanMode,
   setDrawBackground,
   toggleDrawBackground,
   placeObject,

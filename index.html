@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261214z6">
+<link rel="stylesheet" href="css/app.css?v=20261214z7">
 </head>
 <body>
 <header id="topbar">
@@ -62,6 +62,10 @@
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 2"/><path d="M9 9h6v6H9z"/></svg>
       <span data-i18n="btn.select">选区</span>
     </button>
+    <button id="btn-pan-mode" data-i18n-title="btn.panHint" data-i18n-aria="btn.pan">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>
+      <span data-i18n="btn.pan">平移</span>
+    </button>
     <button id="btn-imitator" data-i18n-title="btn.imitatorHint" data-i18n-aria="btn.imitator">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16v-4H4z"/><path d="M7 16V8l5-4 5 4v8"/><path d="M10 20v-5h4v5"/></svg>
       <span data-i18n="btn.imitator">模仿者</span>
@@ -109,6 +113,7 @@
     <canvas id="canvas"></canvas>
     <div id="hint" class="hint" data-i18n="hint.open">打开一个 .smwl 关卡开始编辑</div>
     <div id="solid-badge" class="solid-badge hidden" data-i18n="solid.hidden">实心已隐藏（INVISIBLE SOLID）</div>
+    <div id="pan-badge" class="pan-badge hidden" data-i18n="pan.badge">平移模式：拖动移动镜头</div>
     <div id="imitator-badge" class="imitator-badge hidden">
       <span data-i18n="imitator.badge">模仿者 42 · 地面编号</span>
       <input id="imitator-block-input" type="number" min="1" max="425" step="1">
@@ -124,6 +129,9 @@
     <div id="autopair-bar" class="autopair-bar hidden"></div>
     <div id="drop" class="drop" data-i18n="drop.hint">松开以读取关卡文件</div>
     <div id="stage-tools" class="stage-tools">
+      <button id="m-pan-mode" class="icon-btn pan-btn" data-i18n-title="btn.panHint" data-i18n-aria="btn.pan">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>
+      </button>
       <button id="m-eraser" class="icon-btn eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 21-4-4a2 2 0 0 1 0-2.8L14 3a2 2 0 0 1 2.8 0l4.2 4.2a2 2 0 0 1 0 2.8L10 21z"/><path d="m10.5 6.5 7 7"/><path d="M7 21h14"/></svg>
       </button>
@@ -168,7 +176,7 @@
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261214z6"></script>
-<script type="module" src="js/app.js?v=20261214z6"></script>
+<script src="js/manifest.js?v=20261214z7"></script>
+<script type="module" src="js/app.js?v=20261214z7"></script>
 </body>
 </html>

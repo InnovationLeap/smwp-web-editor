@@ -549,6 +549,27 @@ aside {
   box-shadow: 0 2px 8px var(--shadow);
 }
 .solid-badge.hidden { display: none; }
+.pan-badge {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  z-index: 26;
+  pointer-events: none;
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--canvas-plate);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font: bold 12px/1.35 var(--font);
+  box-shadow: 0 2px 8px var(--shadow);
+}
+.pan-badge.hidden { display: none; }
+#btn-pan-mode.active, #m-pan-mode.active { border-color: var(--accent); color: var(--accent); }
 .imitator-badge {
   position: absolute;
   left: 12px;
@@ -588,6 +609,8 @@ aside {
 .delete-badge.hidden { display: none; }
 #canvas.grab { cursor: grab; }
 #canvas.item-dragging { cursor: grabbing; }
+#canvas.pan-mode { cursor: grab; }
+#canvas.pan-mode.panning { cursor: grabbing; }
 .selection-bar {
   position: absolute;
   left: 12px;
