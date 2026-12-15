@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMWP Web Editor</title>
 <link rel="icon" type="image/png" href="img/favicon.png">
-<link rel="stylesheet" href="css/app.css?v=20261215as">
+<link rel="stylesheet" href="css/app.css?v=20261215bb">
 </head>
 <body>
 <header id="topbar">
@@ -40,11 +40,12 @@
   <div class="group edit-actions">
     <button id="btn-undo" data-i18n-title="btn.undo">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 6 6v1"/></svg>
-      <span data-i18n="btn.undo">撤销</span>
     </button>
     <button id="btn-redo" data-i18n-title="btn.redo">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5"/><path d="M20 12h-9a6 6 0 0 0-6 6v1"/></svg>
-      <span data-i18n="btn.redo">重做</span>
+    </button>
+    <button id="btn-eraser" class="eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 21-4-4a2 2 0 0 1 0-2.8L14 3a2 2 0 0 1 2.8 0l4.2 4.2a2 2 0 0 1 0 2.8L10 21z"/><path d="m10.5 6.5 7 7"/><path d="M7 21h14"/></svg>
     </button>
     <span class="sep"></span>
     <button id="btn-fit" data-i18n-title="btn.fit">
@@ -66,10 +67,6 @@
     <button id="btn-imitator" data-i18n-title="btn.imitatorHint" data-i18n-aria="btn.imitator">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16v-4H4z"/><path d="M7 16V8l5-4 5 4v8"/><path d="M10 20v-5h4v5"/></svg>
       <span data-i18n="btn.imitator">模仿者</span>
-    </button>
-    <button id="btn-eraser" class="eraser-btn" data-i18n-title="btn.eraser" data-i18n-aria="btn.eraser">
-      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 21-4-4a2 2 0 0 1 0-2.8L14 3a2 2 0 0 1 2.8 0l4.2 4.2a2 2 0 0 1 0 2.8L10 21z"/><path d="m10.5 6.5 7 7"/><path d="M7 21h14"/></svg>
-      <span data-i18n="btn.eraser">橡皮擦</span>
     </button>
   </div>
   <div class="group">
@@ -187,7 +184,7 @@
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="js/manifest.js?v=20261215as"></script>
-<script type="module" src="js/app.js?v=20261215as"></script>
+<script src="js/manifest.js?v=20261215bb"></script>
+<script type="module" src="js/app.js?v=20261215bb"></script>
 </body>
 </html>

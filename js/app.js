@@ -852,7 +852,7 @@ function autoLinkedValue(lv, item) {
   return 0;
 }
 
-function openSceneControlDialog(item) {
+function openSceneControlDialog(item, opts = {}) {
   const lv = state.level;
   if (!lv || !item || item.cat !== 2 || item.code !== 33) { toast(t('scene.selectFirst'), true); return; }
   const values = readExtra(2, 33, item.extra);
@@ -892,12 +892,41 @@ function openSceneControlDialog(item) {
     return select;
   };
   const bgmCheck = addCheck('scene-bgm-change', 'scene.bgmChange', values.bgmChange);
-  const bgmOptions = [];
+  const bgmSelect = addSelect('scene-bgm-id', 'scene.bgmId', []);
+  // 按 BGM 系列分类（optgroup），并补上无音乐 / 当前值等零散条目
+  bgmSelect.innerHTML = '';
+  const bgmSeen = new Set();
   for (const tab of (MANIFEST.bgmTabs || [])) {
-    for (const e of ((MANIFEST.bgmPages || {})[String(tab.page)] || [])) bgmOptions.push({ value: e.id, label: tab.label + ' · ' + e.title + '  #' + e.id });
+    if (tab.page === 7) continue; // 自定义音乐包（ID 由本地加载决定）不写死在列表里
+    const entries = ((MANIFEST.bgmPages || {})[String(tab.page)] || []);
+    if (!entries.length) continue;
+    const group = document.createElement('optgroup');
+    group.label = tab.label;
+    for (const e of entries) {
+      if (bgmSeen.has(e.id)) continue;
+      bgmSeen.add(e.id);
+      const o = document.createElement('option');
+      o.value = String(e.id);
+      o.textContent = `${e.title} (#${e.id})`;
+      group.appendChild(o);
+    }
+    bgmSelect.appendChild(group);
   }
-  if (values.bgmId && !bgmOptions.some((o) => o.value === values.bgmId)) bgmOptions.unshift({ value: values.bgmId, label: '#' + values.bgmId });
-  const bgmSelect = addSelect('scene-bgm-id', 'scene.bgmId', bgmOptions);
+  const bgmExtras = [];
+  const noMusicId = Number(MANIFEST.bgmNoMusic) || 600;
+  if (!bgmSeen.has(noMusicId)) bgmExtras.push({ value: noMusicId, label: t('bgm.noMusic') });
+  if (values.bgmId && !bgmSeen.has(values.bgmId)) bgmExtras.push({ value: values.bgmId, label: '#' + values.bgmId });
+  if (bgmExtras.length) {
+    const group = document.createElement('optgroup');
+    group.label = t('scene.bgmOther');
+    for (const item of bgmExtras) {
+      const o = document.createElement('option');
+      o.value = String(item.value);
+      o.textContent = item.label;
+      group.appendChild(o);
+    }
+    bgmSelect.appendChild(group);
+  }
   bgmSelect.value = String(values.bgmId || 1);
   const bgpCheck = addCheck('scene-bgp-change', 'scene.bgpChange', values.bgpChange);
   const bgpOptions = [];
@@ -907,6 +936,20 @@ function openSceneControlDialog(item) {
   if (values.bgpId > 0 && !bgpOptions.some((o) => o.value === values.bgpId)) bgpOptions.push({ value: values.bgpId, label: '#' + values.bgpId });
   const bgpSelect = addSelect('scene-bgp-id', 'scene.bgpId', bgpOptions);
   if (values.bgpId > 0) bgpSelect.value = String(values.bgpId);
+  // BGP 预览缩略图：随下拉选择实时重绘（复用关卡背景选择页的 640×480 缩略渲染）
+  const bgpPreviewWrap = document.createElement('div');
+  bgpPreviewWrap.className = 'scene-bgp-preview';
+  const bgpPreview = document.createElement('canvas');
+  bgpPreview.className = 'bg-thumb';
+  bgpPreview.id = 'scene-bgp-preview';
+  bgpPreviewWrap.appendChild(bgpPreview);
+  body.appendChild(bgpPreviewWrap);
+  const updateBgpPreview = () => {
+    const id = Math.trunc(Number(bgpSelect.value)) || 0;
+    if (id > 0) drawBackgroundThumb(bgpPreview, id).catch(() => {});
+  };
+  bgpSelect.onchange = updateBgpPreview;
+  updateBgpPreview();
   const weatherCheck = addCheck('scene-weather-change', 'scene.weatherChange', values.weatherChange);
   const weatherInputs = {};
   for (const key of WEATHER) {
@@ -982,6 +1025,10 @@ function openSceneControlDialog(item) {
         }
         const oldExtra = item.extra || '';
         const nextExtra = writeExtra(2, 33, vals, oldExtra);
+        if (opts.onCommit) {
+          opts.onCommit(nextExtra);
+          return true;
+        }
         if (nextExtra !== oldExtra) {
           item.extra = nextExtra;
           item.dirty = true;
@@ -1209,6 +1256,8 @@ function startViewPan(toX, toY) {
 
 /** 分步放置时把物件中心移到面板未覆盖的区域，方便观察轨道/运动预览。 */
 function panWizardIntoFreeArea() {
+  // 自动移动镜头只为移动端把预览/参数面板腾到可见区域；桌面端不移动镜头
+  if (!isMobileTouchUi()) return;
   const w = state.placeWizard;
   if (!w) return;
   const panel = $('#wizard-panel');
@@ -8808,6 +8857,18 @@ function placeObject(cat, code, cx, cy, opts = {}) {
   }
   if (cat === 2 && code === 26 && !opts.skipInfoPrompt) {
     if (!state.modalOpen) openInfoBrickDialog(cx, cy, { mouseX: opts.mouseX });
+    return null;
+  }
+  // 场景控制元件 33：放置前直接弹出参数配置表单（对应 GM8 放置时的四问向导）；取消则不放置
+  if (cat === 2 && code === 33 && !opts.skipScenePrompt) {
+    if (!state.modalOpen) {
+      const pending = { cat, code, x: sx, y: sy, extra: opts.extra || '', raw: '', dirty: true };
+      openSceneControlDialog(pending, {
+        onCommit: (extra) => {
+          placeObject(cat, code, cx, cy, { ...opts, extra, skipScenePrompt: true });
+        },
+      });
+    }
     return null;
   }
   const item = lv.addItem({ cat, code, x: sx, y: sy, extra: opts.extra || '', raw: '', dirty: true });
