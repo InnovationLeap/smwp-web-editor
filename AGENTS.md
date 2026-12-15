@@ -3,7 +3,7 @@
 ## 项目概览
 
 - 纯静态 Web 编辑器：直接读写 Super Mario Worker Project 关卡（`.smwl` / `.mfl` / `.smwlx`），无构建步骤、无第三方依赖；`index.html` + ES Module。
-- 主要文件：`js/app.js`（界面 / 画布 / 交互 / 导出）、`sw.js`（图片资源 Service Worker 缓存）、`js/level.js`（格式解析、序列化、gzip、体检）、`js/items.js`（图标、坐标补正、行内参数）、`js/touch.js`（触屏意图判定）、`js/stepwizard.js`（分步放置的几何/参数辅助）、`js/platform.js`（移动平台识别）、`js/i18n.js`（中英文案，含移动端 `.touch` 文案）、`js/manifest.js`（生成文件，勿手改）、`css/app.css`、`assets/`（素材）、`source/`（GM82 源数据副本）、`tools/`、`test/`。
+- 主要文件：`js/app.js`（组合根：画布绘制 / 核心交互 / 导出 / 初始化，并注入子模块依赖）、`js/selection.js`（选区）、`js/item-pane.js`（物件属性面板）、`js/settings-panels.js`（关卡/编辑器设置、快捷键、保存历史、尺寸向导）、`js/media-pickers.js`（背景/BGM 选择）、`js/canvas-overlays.js`（自动配对、悬停/越界提示、滚动条）、`js/palette.js`（调色板、最近使用与变体栏）、`js/dialogs.js`（跳跃高度/滚屏/场景控制弹窗与预览）、`js/region-tools.js`（区域拖框与流体设置）、`js/water-controls.js`（水位调整）、`sw.js`（图片资源 Service Worker 缓存）、`js/level.js`（格式解析、序列化、gzip、体检）、`js/items.js`（图标、坐标补正、行内参数）、`js/touch.js`（触屏意图判定）、`js/stepwizard.js`（分步放置的几何/参数辅助）、`js/platform.js`（移动平台识别）、`js/i18n.js`（中英文案，含移动端 `.touch` 文案）、`js/manifest.js`（生成文件，勿手改）、`css/app.css`、`assets/`（素材）、`source/`（GM82 源数据副本）、`tools/`、`test/`。
 - 原版行为基准（**只读，不得修改**）：`../smwp_gm82/Super-Mario-Worker-Project-GM82/`（GameMaker 8.2 工程，v1.8.0-beta.3，`global.version=1715`）。关卡格式与坐标补正以它为准；编辑器交互以它为参考，不要求逐项 1:1 复刻，应按桌面端/移动端 Web 的人性化操作进行调整（见下方「交互设计原则」）。
 - 与 GM8 编辑器的功能差距、待办与对齐修正，统一登记在 [`MAINTENANCE.md`](MAINTENANCE.md)。**开工前先读它。**
 
@@ -48,6 +48,7 @@
   # 打开 http://127.0.0.1:8765/index.html
   ```
   ES Module 必须经 HTTP，不能 `file://`。
+- 模块拆分约定：从 `app.js` 拆出的界面子模块不反向 import `app.js`；应用级依赖由 `app.js` 组合根通过 `configureX(deps)` 注入，纯逻辑直接 import 对应工具模块。新增/调整拆分时同步更新 README 目录结构与本节。
 - 测试与无头工具：
   ```bash
   node --test test/roundtrip.test.mjs
